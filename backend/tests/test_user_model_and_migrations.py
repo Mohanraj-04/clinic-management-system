@@ -72,11 +72,14 @@ def test_users_migration_revision_chain_and_single_head() -> None:
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["2642eb2ce60a"]
+    assert len(heads) == 1
 
-    head_revision = script.get_revision("2642eb2ce60a")
-    assert head_revision is not None
-    assert head_revision.down_revision == "cd325fac6036"
+    revisions = [rev.revision for rev in script.walk_revisions(base="base", head=heads[0])]
+    assert "2642eb2ce60a" in revisions
+
+    users_revision = script.get_revision("2642eb2ce60a")
+    assert users_revision is not None
+    assert users_revision.down_revision == "cd325fac6036"
 
 
 def test_users_migration_upgrade_and_downgrade_preserves_clinics_and_data() -> None:
