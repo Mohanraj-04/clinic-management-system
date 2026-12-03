@@ -1,0 +1,104 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.db.session import get_db
+from app.dependencies import (
+    get_current_clinic_membership,
+    get_current_user,
+    require_clinic_roles,
+)
+from app.models.clinic_membership import ClinicMembership, ClinicRole
+from app.models.user import User
+from app.schemas.clinic import (
+    ClinicCreateRequest,
+    ClinicResponse,
+    ClinicUpdateRequest,
+)
+from app.services.clinic_service import (
+    DuplicateClinicSlugError,
+    create_clinic_with_owner,
+    deactivate_clinic,
+    update_clinic,
+)
+
+router = APIRouter(prefix="/clinics", tags=["Clinics"])
+
+
+@router.post(
+    "",
+    response_model=ClinicResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_clinic(
+    payload: ClinicCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ClinicResponse:
+    """Create a new clinic and assign the authenticated creator as owner."""
+    try:
+        clinic = create_clinic_with_owner(
+            db,
+            owner=current_user,
+            payload=payload,
+        )
+    except DuplicateClinicSlugError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    return ClinicResponse.model_validate(clinic)
+
+
+@router.get(
+    "/{clinic_id}",
+    response_model=ClinicResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_clinic(
+    membership: ClinicMembership = Depends(get_current_clinic_membership),
+) -> ClinicResponse:
+    """Return details for an active clinic where the user has an active membership."""
+    return ClinicResponse.model_validate(membership.clinic)
+
+
+@router.patch(
+    "/{clinic_id}",
+    response_model=ClinicResponse,
+    status_code=status.HTTP_200_OK,
+)
+def patch_clinic(
+    payload: ClinicUpdateRequest,
+    membership: ClinicMembership = Depends(
+        require_clinic_roles(ClinicRole.OWNER, ClinicRole.ADMIN)
+    ),
+    db: Session = Depends(get_db),
+) -> ClinicResponse:
+    """Update clinic details (owner or admin only)."""
+    try:
+        updated = update_clinic(
+            db,
+            clinic=membership.clinic,
+            payload=payload,
+        )
+    except DuplicateClinicSlugError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    return ClinicResponse.model_validate(updated)
+
+
+@router.post(
+    "/{clinic_id}/deactivate",
+    response_model=ClinicResponse,
+    status_code=status.HTTP_200_OK,
+)
+def deactivate_clinic_endpoint(
+    membership: ClinicMembership = Depends(require_clinic_roles(ClinicRole.OWNER)),
+    db: Session = Depends(get_db),
+) -> ClinicResponse:
+    """Soft-deactivate a clinic (owner only)."""
+    deactivated = deactivate_clinic(db, clinic=membership.clinic)
+    return ClinicResponse.model_validate(deactivated)
