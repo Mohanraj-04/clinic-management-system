@@ -2,8 +2,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 from app.models.user import User
+from app.schemas.auth import UserLoginRequest
 from app.schemas.user import UserRegisterRequest, normalize_email
 
 
@@ -15,8 +16,38 @@ class DuplicateEmailError(Exception):
         super().__init__("An account with this email already exists.")
 
 
+class InvalidCredentialsError(Exception):
+    """Raised when login credentials do not match an existing user."""
+
+    def __init__(self) -> None:
+        super().__init__("Invalid email or password.")
+
+
+class InactiveUserError(Exception):
+    """Raised when a valid account is disabled/inactive."""
+
+    def __init__(self) -> None:
+        super().__init__("Inactive user account.")
+
+
 def _email_exists(db: Session, email: str) -> bool:
     return db.scalar(select(User.id).where(User.email == email)) is not None
+
+
+def get_user_by_id(db: Session, user_id: int) -> User | None:
+    """Fetch a user by primary key ID."""
+    return db.get(User, user_id)
+
+
+def authenticate_user(db: Session, payload: UserLoginRequest) -> User:
+    """Verify user credentials and ensure the account is active."""
+    email = normalize_email(str(payload.email))
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None or not verify_password(payload.password, user.hashed_password):
+        raise InvalidCredentialsError()
+    if not user.is_active:
+        raise InactiveUserError()
+    return user
 
 
 def register_user(db: Session, payload: UserRegisterRequest) -> User:
