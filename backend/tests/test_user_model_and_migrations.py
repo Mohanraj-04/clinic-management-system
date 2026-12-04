@@ -5,7 +5,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import UniqueConstraint, create_engine, inspect, select
+from sqlalchemy import UniqueConstraint, create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -91,15 +91,14 @@ def test_users_migration_upgrade_and_downgrade_preserves_clinics_and_data() -> N
 
         # Upgrade to clinics revision and insert existing clinic data.
         command.upgrade(cfg, "cd325fac6036")
-        with Session(bind=connection) as session:
-            existing_clinic = Clinic(
-                name="Northside Clinic",
-                slug="northside-clinic",
-                email="info@northside.example",
+        clinic_id = connection.execute(
+            text(
+                "INSERT INTO clinics (name, slug, email) "
+                "VALUES ('Northside Clinic', 'northside-clinic', 'info@northside.example') "
+                "RETURNING id"
             )
-            session.add(existing_clinic)
-            session.commit()
-            clinic_id = existing_clinic.id
+        ).scalar_one()
+        connection.commit()
 
         # Upgrade to users head and verify users table + unique index.
         command.upgrade(cfg, "head")
@@ -120,14 +119,11 @@ def test_users_migration_upgrade_and_downgrade_preserves_clinics_and_data() -> N
         assert "users" not in table_names
         assert "clinics" in table_names
 
-        with Session(bind=connection) as session:
-            preserved = session.scalar(
-                select(Clinic).where(Clinic.id == clinic_id)
-            )
-            assert preserved is not None
-            assert preserved.name == "Northside Clinic"
-            assert preserved.slug == "northside-clinic"
-            assert preserved.email == "info@northside.example"
+        row = connection.execute(
+            text("SELECT name, slug, email FROM clinics WHERE id = :id"),
+            {"id": clinic_id},
+        ).fetchone()
+        assert row == ("Northside Clinic", "northside-clinic", "info@northside.example")
 
         # Verify full downgrade to base cleans up clinics as well.
         command.downgrade(cfg, "base")

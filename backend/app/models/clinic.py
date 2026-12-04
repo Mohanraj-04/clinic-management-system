@@ -17,6 +17,12 @@ class Clinic(Base):
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    timezone: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="Asia/Kolkata",
+        server_default=text("'Asia/Kolkata'"),
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
@@ -36,4 +42,7 @@ class Clinic(Base):
     )
 
     def __repr__(self) -> str:
-        return f"<Clinic(id={self.id!r}, slug={self.slug!r}, is_active={self.is_active!r})>"
+        return (
+            f"<Clinic(id={self.id!r}, slug={self.slug!r}, "
+            f"timezone={self.timezone!r}, is_active={self.is_active!r})>"
+        )

@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -12,7 +14,9 @@ from pydantic import (
 
 from app.schemas.user import normalize_email
 
+DEFAULT_CLINIC_TIMEZONE = "Asia/Kolkata"
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+_AVAILABLE_TIMEZONES = available_timezones()
 
 
 def normalize_slug(slug: str) -> str:
@@ -45,6 +49,17 @@ def _normalize_optional_text(value: object) -> object:
     return value
 
 
+def _validate_iana_timezone(value: str) -> str:
+    # Enforce exact IANA identifier casing cross-platform (macOS ZoneInfo is case-insensitive).
+    if value not in _AVAILABLE_TIMEZONES:
+        raise ValueError("Invalid IANA timezone identifier.")
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError("Invalid IANA timezone identifier.") from exc
+    return value
+
+
 ClinicName = Annotated[
     str,
     BeforeValidator(_strip_text),
@@ -68,6 +83,12 @@ OptionalClinicAddress = Annotated[
     Annotated[str, StringConstraints(max_length=2000)] | None,
     BeforeValidator(_normalize_optional_text),
 ]
+ClinicTimezone = Annotated[
+    str,
+    BeforeValidator(_strip_text),
+    StringConstraints(min_length=1, max_length=64),
+    AfterValidator(_validate_iana_timezone),
+]
 
 
 class ClinicCreateRequest(BaseModel):
@@ -80,6 +101,7 @@ class ClinicCreateRequest(BaseModel):
     email: OptionalClinicEmail = None
     phone: OptionalClinicPhone = None
     address: OptionalClinicAddress = None
+    timezone: ClinicTimezone = DEFAULT_CLINIC_TIMEZONE
 
 
 class ClinicUpdateRequest(BaseModel):
@@ -92,6 +114,7 @@ class ClinicUpdateRequest(BaseModel):
     email: OptionalClinicEmail = None
     phone: OptionalClinicPhone = None
     address: OptionalClinicAddress = None
+    timezone: ClinicTimezone | None = None
 
     @model_validator(mode="after")
     def _validate_patch_fields(self) -> "ClinicUpdateRequest":
@@ -101,6 +124,8 @@ class ClinicUpdateRequest(BaseModel):
             raise ValueError("name cannot be null.")
         if "slug" in self.model_fields_set and self.slug is None:
             raise ValueError("slug cannot be null.")
+        if "timezone" in self.model_fields_set and self.timezone is None:
+            raise ValueError("timezone cannot be null.")
         return self
 
 
@@ -115,6 +140,7 @@ class ClinicResponse(BaseModel):
     email: str | None
     phone: str | None
     address: str | None
+    timezone: str
     is_active: bool
     created_at: datetime
     updated_at: datetime

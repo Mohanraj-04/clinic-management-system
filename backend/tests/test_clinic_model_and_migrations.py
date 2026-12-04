@@ -5,7 +5,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import UniqueConstraint, create_engine, inspect
+from sqlalchemy import UniqueConstraint, create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -36,6 +36,7 @@ def test_clinic_model_registered_on_base_metadata() -> None:
         "email",
         "phone",
         "address",
+        "timezone",
         "is_active",
         "created_at",
         "updated_at",
@@ -48,6 +49,9 @@ def test_clinic_model_registered_on_base_metadata() -> None:
     assert table.c.email.nullable is True
     assert table.c.phone.nullable is True
     assert table.c.address.nullable is True
+    assert table.c.timezone.nullable is False
+    assert table.c.timezone.server_default is not None
+    assert "Asia/Kolkata" in str(table.c.timezone.server_default.arg)
     assert table.c.is_active.nullable is False
     assert table.c.is_active.server_default is not None
     assert str(table.c.is_active.server_default.arg) == "1"
@@ -103,6 +107,7 @@ def test_clinic_defaults_and_unique_slug_behavior() -> None:
             session.refresh(clinic)
 
             assert clinic.id is not None
+            assert clinic.timezone == "Asia/Kolkata"
             assert clinic.is_active is True
             assert clinic.email is None
             assert clinic.phone is None
@@ -147,3 +152,32 @@ def test_clinic_updated_at_changes_on_update() -> None:
     finally:
         connection.close()
         engine.dispose()
+
+
+def test_clinic_timezone_migration_backfills_existing_clinics_to_asia_kolkata() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    cfg = Config(str(ALEMBIC_INI))
+
+    with engine.connect() as connection:
+        cfg.attributes["connection"] = connection
+        command.upgrade(cfg, "65b1b031a4c7")
+        connection.execute(
+            text(
+                "INSERT INTO clinics (name, slug, is_active) "
+                "VALUES ('Legacy Clinic', 'legacy-clinic', 1)"
+            )
+        )
+        connection.commit()
+
+        command.upgrade(cfg, "c9558a20b425")
+        row = connection.execute(
+            text("SELECT timezone FROM clinics WHERE slug = 'legacy-clinic'")
+        ).fetchone()
+        assert row is not None
+        assert row[0] == "Asia/Kolkata"
+
+        command.downgrade(cfg, "65b1b031a4c7")
+        cols = {col["name"] for col in inspect(connection).get_columns("clinics")}
+        assert "timezone" not in cols
+
+    engine.dispose()

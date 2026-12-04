@@ -14,7 +14,9 @@ from app.schemas.clinic import (
     ClinicResponse,
     ClinicUpdateRequest,
 )
+from app.services.clinic_membership_service import InactiveClinicError
 from app.services.clinic_service import (
+    ClinicTimezoneChangeConflictError,
     DuplicateClinicSlugError,
     create_clinic_with_owner,
     deactivate_clinic,
@@ -81,9 +83,14 @@ def patch_clinic(
             clinic=membership.clinic,
             payload=payload,
         )
-    except DuplicateClinicSlugError as exc:
+    except (DuplicateClinicSlugError, ClinicTimezoneChangeConflictError) as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except InactiveClinicError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
             detail=str(exc),
         ) from exc
 

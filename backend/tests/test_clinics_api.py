@@ -1,3 +1,4 @@
+from datetime import date, time
 from pathlib import Path
 
 from alembic import command
@@ -5,7 +6,8 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import create_engine, event, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects import mysql
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -13,10 +15,25 @@ from app.core.config import settings
 from app.core.security import create_access_token, hash_password
 from app.db.session import get_db
 from app.main import app
-from app.models import Clinic, ClinicMembership, ClinicRole, User
-from app.schemas.clinic import ClinicCreateRequest
+from app.models import (
+    Appointment,
+    AppointmentStatus,
+    Clinic,
+    ClinicMembership,
+    ClinicRole,
+    Doctor,
+    DoctorAvailability,
+    DoctorTimeOff,
+    Patient,
+    User,
+)
+from app.schemas.clinic import ClinicCreateRequest, ClinicUpdateRequest
 from app.services import clinic_service
-from app.services.clinic_service import create_clinic_with_owner
+from app.services.clinic_service import (
+    ClinicTimezoneChangeConflictError,
+    create_clinic_with_owner,
+    update_clinic,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = BACKEND_DIR / "alembic.ini"
@@ -145,6 +162,7 @@ def test_create_clinic_success_normalizes_fields_and_creates_owner_membership(
     assert payload["email"] == "frontdesk@oakclinic.com"
     assert payload["phone"] is None
     assert payload["address"] is None
+    assert payload["timezone"] == "Asia/Kolkata"
     assert payload["is_active"] is True
     assert isinstance(payload["id"], int)
 
@@ -625,3 +643,347 @@ def test_deactivate_clinic_is_owner_only_and_blocks_subsequent_access(
         headers=_auth_header(owner),
     )
     assert sibling_resp.status_code == 200
+
+
+def test_clinic_timezone_validation_and_change_restrictions(
+    client: TestClient,
+    db_session_factory,
+) -> None:
+    owner = _create_user(db_session_factory, email="tz-owner@clinic.example")
+    doc_user = _create_user(db_session_factory, email="tz-doc@clinic.example")
+
+    # Reject invalid / wrong-case / non-IANA / empty timezones on create.
+    for bad_tz in (
+        "",
+        "   ",
+        "asia/kolkata",
+        "AMERICA/NEW_YORK",
+        "Invalid/Zone",
+        "UTC+05:30",
+        "localtime",
+    ):
+        bad_resp = client.post(
+            "/api/v1/clinics",
+            headers=_auth_header(owner),
+            json={"name": "Bad TZ", "slug": "bad-tz", "timezone": bad_tz},
+        )
+        assert bad_resp.status_code == 422
+
+    # Valid IANA timezone (including valid IANA alias) is preserved with exact casing.
+    created = client.post(
+        "/api/v1/clinics",
+        headers=_auth_header(owner),
+        json={
+            "name": "NY Clinic",
+            "slug": "ny-clinic",
+            "timezone": "  America/New_York  ",
+        },
+    )
+    assert created.status_code == 201
+    clinic_id = created.json()["id"]
+    assert created.json()["timezone"] == "America/New_York"
+
+    alias_clinic = client.post(
+        "/api/v1/clinics",
+        headers=_auth_header(owner),
+        json={
+            "name": "Alias Clinic",
+            "slug": "alias-clinic",
+            "timezone": "Asia/Calcutta",
+        },
+    )
+    assert alias_clinic.status_code == 201
+    assert alias_clinic.json()["timezone"] == "Asia/Calcutta"
+
+    # Reject null/invalid timezone on PATCH; allow valid change while empty.
+    for bad_patch in ({"timezone": None}, {"timezone": "asia/kolkata"}, {"timezone": "Mars/Phobos"}):
+        assert (
+            client.patch(
+                f"/api/v1/clinics/{clinic_id}",
+                headers=_auth_header(owner),
+                json=bad_patch,
+            ).status_code
+            == 422
+        )
+
+    switched = client.patch(
+        f"/api/v1/clinics/{clinic_id}",
+        headers=_auth_header(owner),
+        json={"timezone": "Europe/London"},
+    )
+    assert switched.status_code == 200
+    assert switched.json()["timezone"] == "Europe/London"
+
+    # Create doctor + patient to test each blocking record category.
+    doc_m = _create_membership(
+        db_session_factory, user_id=doc_user.id, clinic_id=clinic_id, role=ClinicRole.DOCTOR
+    )
+    with db_session_factory() as db:
+        doc = Doctor(clinic_id=clinic_id, clinic_membership_id=doc_m.id)
+        pat = Patient(clinic_id=clinic_id, full_name="TZ Patient")
+        db.add_all([doc, pat])
+        db.commit()
+        db.refresh(doc)
+        db.refresh(pat)
+
+    # 1. Availability record (even inactive) blocks timezone change with 409.
+    with db_session_factory() as db:
+        avail = DoctorAvailability(
+            clinic_id=clinic_id,
+            doctor_id=doc.id,
+            day_of_week=0,
+            start_time=time(9, 0),
+            end_time=time(17, 0),
+            is_active=False,
+        )
+        db.add(avail)
+        db.commit()
+        avail_id = avail.id
+
+    conflict_avail = client.patch(
+        f"/api/v1/clinics/{clinic_id}",
+        headers=_auth_header(owner),
+        json={"timezone": "Asia/Kolkata"},
+    )
+    assert conflict_avail.status_code == 409
+    assert "availability" in conflict_avail.json()["detail"].lower()
+
+    # Updating another field while resending the SAME timezone still succeeds.
+    noop_tz = client.patch(
+        f"/api/v1/clinics/{clinic_id}",
+        headers=_auth_header(owner),
+        json={"name": "London Medical", "timezone": "Europe/London"},
+    )
+    assert noop_tz.status_code == 200
+    assert noop_tz.json()["name"] == "London Medical"
+    assert noop_tz.json()["timezone"] == "Europe/London"
+
+    with db_session_factory() as db:
+        row = db.get(DoctorAvailability, avail_id)
+        assert row is not None
+        db.delete(row)
+        db.commit()
+
+    # 2. Time-off record (even inactive) blocks timezone change with 409.
+    with db_session_factory() as db:
+        time_off = DoctorTimeOff(
+            clinic_id=clinic_id,
+            doctor_id=doc.id,
+            start_date=date(2027, 5, 1),
+            end_date=date(2027, 5, 1),
+            is_active=False,
+        )
+        db.add(time_off)
+        db.commit()
+        time_off_id = time_off.id
+
+    conflict_time_off = client.patch(
+        f"/api/v1/clinics/{clinic_id}",
+        headers=_auth_header(owner),
+        json={"timezone": "Asia/Kolkata"},
+    )
+    assert conflict_time_off.status_code == 409
+
+    with db_session_factory() as db:
+        row = db.get(DoctorTimeOff, time_off_id)
+        assert row is not None
+        db.delete(row)
+        db.commit()
+
+    # 3. Appointment record (even cancelled) blocks timezone change with 409.
+    with db_session_factory() as db:
+        from datetime import datetime, timezone
+
+        appt = Appointment(
+            clinic_id=clinic_id,
+            patient_id=pat.id,
+            doctor_id=doc.id,
+            starts_at=datetime(2027, 5, 3, 9, 0, tzinfo=timezone.utc),
+            ends_at=datetime(2027, 5, 3, 9, 30, tzinfo=timezone.utc),
+            status=AppointmentStatus.CANCELLED.value,
+            created_by_user_id=owner.id,
+        )
+        db.add(appt)
+        db.commit()
+
+    conflict_appt = client.patch(
+        f"/api/v1/clinics/{clinic_id}",
+        headers=_auth_header(owner),
+        json={"timezone": "Asia/Kolkata"},
+    )
+    assert conflict_appt.status_code == 409
+
+    # Capture actual executed ORM locking queries inside clinic_service.update_clinic().
+    with db_session_factory() as db:
+        locked_ops: list[tuple[str, str]] = []
+
+        def _record_locks(execute_state) -> None:
+            stmt = execute_state.statement
+            for_update_arg = getattr(stmt, "_for_update_arg", None)
+            if for_update_arg is None:
+                return
+            compiled = str(stmt.compile(dialect=mysql.dialect()))
+            sql_lower = compiled.lower()
+            table = next(
+                (
+                    candidate
+                    for candidate in (
+                        "doctor_availabilities",
+                        "doctor_time_off",
+                        "appointments",
+                        "clinics",
+                    )
+                    if f"from {candidate}" in sql_lower
+                ),
+                "unknown",
+            )
+            locked_ops.append((table, compiled))
+
+        event.listen(db, "do_orm_execute", _record_locks)
+        clinic_row = db.get(Clinic, clinic_id)
+        assert clinic_row is not None
+        with pytest.raises(ClinicTimezoneChangeConflictError):
+            update_clinic(
+                db,
+                clinic=clinic_row,
+                payload=ClinicUpdateRequest(timezone="Asia/Kolkata"),
+            )
+        assert [op[0] for op in locked_ops] == [
+            "clinics",
+            "doctor_availabilities",
+            "doctor_time_off",
+            "appointments",
+        ]
+        assert locked_ops[0][1].endswith("FOR UPDATE")
+        assert all(op[1].endswith("LOCK IN SHARE MODE") for op in locked_ops[1:])
+
+
+def test_clinic_timezone_update_rollback_and_deadlock_retry(
+    db_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _create_user(db_session_factory, email="tz-retry-owner@clinic.example")
+    doc_user = _create_user(db_session_factory, email="tz-retry-doc@clinic.example")
+    with db_session_factory() as db:
+        clinic = create_clinic_with_owner(
+            db,
+            owner=owner,
+            payload=ClinicCreateRequest(
+                name="Retry TZ Clinic",
+                slug="retry-tz-clinic",
+                timezone="Asia/Kolkata",
+            ),
+        )
+        doc_m = ClinicMembership(
+            user_id=doc_user.id, clinic_id=clinic.id, role=ClinicRole.DOCTOR
+        )
+        db.add(doc_m)
+        db.flush()
+        doc = Doctor(clinic_id=clinic.id, clinic_membership_id=doc_m.id)
+        db.add(doc)
+        db.flush()
+        avail = DoctorAvailability(
+            clinic_id=clinic.id,
+            doctor_id=doc.id,
+            day_of_week=0,
+            start_time=time(9, 0),
+            end_time=time(17, 0),
+        )
+        db.add(avail)
+        db.commit()
+        clinic_id, avail_id = clinic.id, avail.id
+
+    # 1. Verify db.rollback() runs on ClinicTimezoneChangeConflictError.
+    with db_session_factory() as db:
+        clinic_obj = db.get(Clinic, clinic_id)
+        assert clinic_obj is not None
+        rollback_count = 0
+        real_rollback = db.rollback
+
+        def _count_rb() -> None:
+            nonlocal rollback_count
+            rollback_count += 1
+            real_rollback()
+
+        monkeypatch.setattr(db, "rollback", _count_rb)
+        with pytest.raises(ClinicTimezoneChangeConflictError):
+            update_clinic(
+                db,
+                clinic=clinic_obj,
+                payload=ClinicUpdateRequest(timezone="UTC"),
+            )
+        assert rollback_count == 1
+
+    # Remove availability so timezone change is eligible.
+    with db_session_factory() as db:
+        row = db.get(DoctorAvailability, avail_id)
+        assert row is not None
+        db.delete(row)
+        db.commit()
+
+    class _FakeMySQLException(Exception):
+        def __init__(self, errno: int) -> None:
+            super().__init__(f"MySQL error {errno}")
+            self.args = (errno, "Deadlock")
+
+    # 2. Bounded 3-attempt MySQL 1213 deadlock retry succeeds on attempt 3 with 2 rollbacks.
+    with db_session_factory() as db:
+        clinic_obj = db.get(Clinic, clinic_id)
+        assert clinic_obj is not None
+        commit_attempts = 0
+        rollback_count = 0
+        real_commit = db.commit
+        real_rollback = db.rollback
+
+        def _deadlock_twice() -> None:
+            nonlocal commit_attempts
+            commit_attempts += 1
+            if commit_attempts < 3:
+                raise OperationalError("UPDATE clinics", {}, _FakeMySQLException(1213))
+            real_commit()
+
+        def _count_rb_1213() -> None:
+            nonlocal rollback_count
+            rollback_count += 1
+            real_rollback()
+
+        monkeypatch.setattr(db, "commit", _deadlock_twice)
+        monkeypatch.setattr(db, "rollback", _count_rb_1213)
+        updated = update_clinic(
+            db,
+            clinic=clinic_obj,
+            payload=ClinicUpdateRequest(timezone="America/New_York"),
+        )
+        assert updated.timezone == "America/New_York"
+        assert commit_attempts == 3
+        assert rollback_count == 2
+
+    # 3. Exhausting 3 attempts on 1213 rolls back 3 times and raises OperationalError; 1205 does not retry.
+    for errno, expected_attempts in ((1213, 3), (1205, 1)):
+        with db_session_factory() as db:
+            clinic_obj = db.get(Clinic, clinic_id)
+            assert clinic_obj is not None
+            commit_attempts = 0
+            rollback_count = 0
+            real_rollback = db.rollback
+
+            def _fail_commit(err: int = errno) -> None:
+                nonlocal commit_attempts
+                commit_attempts += 1
+                raise OperationalError("UPDATE clinics", {}, _FakeMySQLException(err))
+
+            def _count_rb_fail() -> None:
+                nonlocal rollback_count
+                rollback_count += 1
+                real_rollback()
+
+            monkeypatch.setattr(db, "commit", _fail_commit)
+            monkeypatch.setattr(db, "rollback", _count_rb_fail)
+            with pytest.raises(OperationalError):
+                update_clinic(
+                    db,
+                    clinic=clinic_obj,
+                    payload=ClinicUpdateRequest(timezone="Europe/London"),
+                )
+            assert commit_attempts == expected_attempts
+            assert rollback_count == expected_attempts

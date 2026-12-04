@@ -124,11 +124,14 @@ def test_clinic_memberships_migration_chain_and_single_head() -> None:
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["c9e2ad1c1f6f"]
+    assert len(heads) == 1
 
-    head_revision = script.get_revision("c9e2ad1c1f6f")
-    assert head_revision is not None
-    assert head_revision.down_revision == "2642eb2ce60a"
+    revisions = [rev.revision for rev in script.walk_revisions(base="base", head=heads[0])]
+    assert "c9e2ad1c1f6f" in revisions
+
+    membership_revision = script.get_revision("c9e2ad1c1f6f")
+    assert membership_revision is not None
+    assert membership_revision.down_revision == "2642eb2ce60a"
 
 
 def test_clinic_memberships_upgrade_and_downgrade_preserves_users_and_clinics() -> None:
@@ -140,8 +143,20 @@ def test_clinic_memberships_upgrade_and_downgrade_preserves_users_and_clinics() 
 
         command.upgrade(cfg, "2642eb2ce60a")
         with Session(bind=connection) as session:
-            user, clinic = _seed_user_and_clinic(session)
-            user_id, clinic_id = user.id, clinic.id
+            user = User(
+                email="doctor@clinic.example",
+                hashed_password="$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA",
+                full_name="Test User",
+            )
+            session.add(user)
+            session.commit()
+            user_id = user.id
+        clinic_id = connection.execute(
+            text(
+                "INSERT INTO clinics (name, slug) VALUES ('Main Clinic', 'main-clinic') RETURNING id"
+            )
+        ).scalar_one()
+        connection.commit()
 
         command.upgrade(cfg, "head")
         inspector = inspect(connection)
@@ -163,7 +178,12 @@ def test_clinic_memberships_upgrade_and_downgrade_preserves_users_and_clinics() 
 
         with Session(bind=connection) as session:
             assert session.scalar(select(User).where(User.id == user_id)) is not None
-            assert session.scalar(select(Clinic).where(Clinic.id == clinic_id)) is not None
+        assert (
+            connection.execute(
+                text("SELECT id FROM clinics WHERE id = :id"), {"id": clinic_id}
+            ).scalar_one_or_none()
+            is not None
+        )
 
     engine.dispose()
 
