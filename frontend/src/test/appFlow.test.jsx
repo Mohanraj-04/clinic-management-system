@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import * as appointmentApi from "../api/appointments";
 import * as authApi from "../api/auth";
 import * as clinicApi from "../api/clinics";
+import * as doctorApi from "../api/doctors";
 import * as memberApi from "../api/members";
 import * as patientApi from "../api/patients";
 import * as scheduleApi from "../api/schedules";
@@ -11,6 +12,7 @@ import { AuthProvider } from "../context/AuthContext";
 import { ClinicProvider } from "../context/ClinicContext";
 import { ToastProvider } from "../context/ToastContext";
 import { ClinicSelectPage } from "../pages/ClinicSelectPage";
+import { DoctorsPage } from "../pages/DoctorsPage";
 import { LoginPage } from "../pages/LoginPage";
 import { PatientsPage } from "../pages/PatientsPage";
 import { ClinicRoute, ProtectedRoute } from "../routes/RouteGuards";
@@ -499,5 +501,144 @@ describe("Authentication and clinic workspace routing", () => {
     expect(
       await screen.findByText("Restored Patients Route")
     ).toBeInTheDocument();
+  });
+
+  it("retains input focus across multi-character typing in Patients, Doctors, and Appointments modals", async () => {
+    window.localStorage.setItem("vespera_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem(
+      "vespera_clinic_workspaces_v1",
+      JSON.stringify({
+        10: { activeClinicId: 7, clinics: [] },
+      })
+    );
+    vi.spyOn(authApi, "fetchCurrentUser").mockResolvedValue({
+      id: 10,
+      email: "owner@clinic.org",
+      full_name: "Clinic Owner",
+      is_active: true,
+    });
+    vi.spyOn(clinicApi, "getClinic").mockResolvedValue({
+      id: 7,
+      name: "Sunrise Clinic",
+      slug: "sunrise-clinic",
+      timezone: "Asia/Kolkata",
+      is_active: true,
+    });
+    vi.spyOn(memberApi, "listClinicMembers").mockResolvedValue([
+      {
+        id: 100,
+        clinic_id: 7,
+        user_id: 10,
+        role: "owner",
+        is_active: true,
+        user: {
+          id: 10,
+          email: "owner@clinic.org",
+          full_name: "Clinic Owner",
+          is_active: true,
+        },
+      },
+      {
+        id: 101,
+        clinic_id: 7,
+        user_id: 11,
+        role: "doctor",
+        is_active: true,
+        user: {
+          id: 11,
+          email: "doc@clinic.org",
+          full_name: "Dr. Maya Patel",
+          is_active: true,
+        },
+      },
+    ]);
+    vi.spyOn(patientApi, "listPatients").mockResolvedValue([]);
+    vi.spyOn(doctorApi, "listDoctors").mockResolvedValue([]);
+    vi.spyOn(scheduleApi, "getDoctorAvailability").mockResolvedValue([]);
+    vi.spyOn(scheduleApi, "getDoctorTimeOff").mockResolvedValue([]);
+
+    const typeAndAssertFocus = (element, text) => {
+      element.focus();
+      expect(document.activeElement).toBe(element);
+      let current = "";
+      for (const ch of text) {
+        current += ch;
+        fireEvent.change(element, { target: { value: current } });
+        expect(document.activeElement).toBe(element);
+      }
+      expect(element).toHaveValue(text);
+    };
+
+    // 1. Patients modal: Full name, Email, Phone number + Escape close
+    const { unmount: unmountPatients } = render(
+      <MemoryRouter initialEntries={["/patients"]}>
+        <ToastProvider>
+          <AuthProvider>
+            <ClinicProvider>
+              <PatientsPage />
+            </ClinicProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    await screen.findByText(/No patients registered yet/i);
+    fireEvent.click(screen.getAllByRole("button", { name: /Add patient/i })[0]);
+
+    typeAndAssertFocus(screen.getByLabelText(/Full name/i), "Alex Rivera");
+    typeAndAssertFocus(screen.getByLabelText(/Email/i), "alex@clinic.org");
+    typeAndAssertFocus(screen.getByLabelText(/Phone number/i), "+91 98765");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    unmountPatients();
+
+    // 2. Doctors modal: Specialty
+    const { unmount: unmountDoctors } = render(
+      <MemoryRouter initialEntries={["/doctors"]}>
+        <ToastProvider>
+          <AuthProvider>
+            <ClinicProvider>
+              <DoctorsPage />
+            </ClinicProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    await screen.findByText(/No active doctor profiles/i);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Add doctor profile/i })[0]
+    );
+    typeAndAssertFocus(screen.getByLabelText(/Specialty/i), "Cardiology");
+    unmountDoctors();
+
+    // 3. AppointmentFormModal: Visit reason
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <AuthProvider>
+            <ClinicProvider>
+              <AppointmentFormModal
+                open
+                onClose={() => {}}
+                onSaved={() => {}}
+                patients={[{ id: 1, full_name: "Alex Rivera" }]}
+                doctors={[
+                  {
+                    id: 2,
+                    consultation_duration_minutes: 30,
+                    specialty: "Cardiology",
+                    user: { full_name: "Dr. Maya Patel" },
+                  },
+                ]}
+              />
+            </ClinicProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    const reasonInput = await screen.findByLabelText(/Visit reason/i);
+    typeAndAssertFocus(reasonInput, "Follow-up checkup");
   });
 });
