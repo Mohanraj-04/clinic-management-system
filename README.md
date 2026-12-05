@@ -1,22 +1,40 @@
 # Clinic Management System
 
-Multi-tenant clinic appointment and front-desk management backend built with **FastAPI**, **SQLAlchemy 2**, **MySQL**, and **Alembic**.
+Multi-tenant clinic appointment and front-desk management application built with **FastAPI**, **SQLAlchemy 2**, **MySQL**, and **Alembic** on the backend, and **React**, **Vite**, and **Tailwind CSS** on the frontend.
 
-> **Status**: Backend MVP (early development / demonstration build — not production-hardened or clinically validated).
+> **Status**: Full-stack implementation (demonstration / pre-production build — automated tests and live local integration checks passed, but not production-hardened or clinically validated). Review the security limitations and deployment checklist before public hosting.
 
 ---
 
-## Architecture
+## Architecture & Project Structure
 
-Modular monolith inside `backend/app/`:
-
-- `models/` — SQLAlchemy 2 ORM models (`Clinic`, `User`, `ClinicMembership`, `Patient`, `Doctor`, `DoctorAvailability`, `DoctorTimeOff`, `Appointment`).
-- `schemas/` — Pydantic v2 request/response schemas with strict validation (`extra="forbid"`).
-- `services/` — Business logic, transaction management, row-level concurrency locking (`SELECT ... FOR UPDATE`), and domain exceptions decoupled from HTTP.
-- `dependencies/` — Reusable JWT authentication (`get_current_user`) and clinic-scoped RBAC (`get_current_clinic_membership`, `require_clinic_roles`).
-- `routers/` — Versioned `/api/v1` FastAPI endpoints (`health`, `auth`, `clinics`, `clinic_members`, `patients`, `doctors`, `doctor_schedules`, `appointments`).
-- `alembic/` — Schema migrations chained under `backend/alembic/versions/`.
-- `tests/` — Isolated SQLite in-memory test suites with foreign keys enabled and Alembic schema parity.
+```text
+clinic-management-system/
+├── backend/                  # FastAPI modular monolith + Alembic + Pytest
+│   ├── alembic/              # Database schema migrations
+│   ├── app/
+│   │   ├── core/             # Settings, CORS configuration, Argon2 & JWT security
+│   │   ├── db/               # SQLAlchemy engine, session, MySQL connectivity check
+│   │   ├── dependencies/     # JWT user & clinic-scoped RBAC dependencies
+│   │   ├── models/           # SQLAlchemy 2 ORM models
+│   │   ├── routers/          # /api/v1 REST endpoints
+│   │   ├── schemas/          # Pydantic v2 validation schemas
+│   │   └── services/         # Domain logic, transactions & InnoDB row locking
+│   └── tests/                # Pytest test suite (SQLite in-memory w/ FK & Alembic parity)
+└── frontend/                 # React + Vite + Tailwind CSS + Axios SPA
+    ├── src/
+    │   ├── api/              # Centralized Axios client, interceptors & endpoint wrappers
+    │   ├── components/       # Reusable UI primitives and appointment modals
+    │   ├── context/          # AuthContext, ClinicContext, ToastContext
+    │   ├── layouts/          # AppShell (responsive sidebar + header) & AuthLayout
+    │   ├── pages/            # Dashboard, Appointments, Patients, Doctors, Settings, Auth
+    │   ├── routes/           # ProtectedRoute & ClinicRoute guards
+    │   ├── styles/           # Tailwind CSS entry & typography configuration
+    │   ├── test/             # Vitest + React Testing Library tests
+    │   └── utils/            # Clinic-timezone ISO offset conversion, validators, RBAC helpers
+    ├── .env.example
+    └── package.json
+```
 
 ---
 
@@ -38,6 +56,7 @@ Modular monolith inside `backend/app/`:
 
 ## Technology Stack
 
+### Backend
 - Python 3.13
 - FastAPI & Uvicorn
 - Pydantic v2 & Pydantic Settings
@@ -45,6 +64,13 @@ Modular monolith inside `backend/app/`:
 - Alembic
 - `pwdlib[argon2]` & `PyJWT`
 - Pytest & HTTPX
+
+### Frontend
+- React 18 & React Router 7
+- Vite 6 & Tailwind CSS
+- Axios & Lucide React
+- Vitest & React Testing Library
+- ESLint
 
 ---
 
@@ -61,7 +87,7 @@ pip install -r requirements.txt
 
 ### 2. Configure environment variables
 
-Copy the example template and set local values in `backend/.env` (never commit `.env`):
+From `backend/`, copy the example template and set local values in `backend/.env` (never commit `.env`):
 
 ```bash
 cp .env.example .env
@@ -78,6 +104,7 @@ Required / supported environment variable names (see `backend/.env.example` for 
 - `DB_NAME`
 - `JWT_SECRET_KEY` (must be at least 32 bytes)
 - `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`
+- `CORS_ALLOWED_ORIGINS` (comma-separated frontend origins, defaults to `http://localhost:5173,http://127.0.0.1:5173`)
 
 Ensure your local MySQL database exists:
 
@@ -96,6 +123,8 @@ alembic current
 
 ### 4. Run the development server & inspect OpenAPI docs
 
+From `backend/` (with `.venv` activated):
+
 ```bash
 uvicorn app.main:app --reload
 ```
@@ -104,6 +133,8 @@ uvicorn app.main:app --reload
 - Interactive Swagger UI: `http://127.0.0.1:8000/docs`
 
 ### 5. Run automated tests
+
+From the repository root (or run `pytest -v` directly inside `backend/`):
 
 ```bash
 cd backend
@@ -190,3 +221,77 @@ Assuming the server is running at `http://127.0.0.1:8000`:
     curl -s -X POST http://127.0.0.1:8000/api/v1/clinics/$CLINIC_ID/appointments/$APPT_ID/cancel \
       -H "Authorization: Bearer $TOKEN"
     ```
+
+---
+
+## Frontend Setup & Execution
+
+### 1. Navigate to the frontend directory and install dependencies
+
+From the repository root:
+
+```bash
+cd frontend
+npm install
+```
+
+### 2. Configure frontend environment variables
+
+From `frontend/`, copy the template and set your backend `/api/v1` URL in `frontend/.env` (never commit `.env`):
+
+```bash
+cp .env.example .env
+```
+
+Supported variable (`frontend/.env.example`):
+- `VITE_API_BASE_URL` (defaults to `http://127.0.0.1:8000/api/v1`)
+
+### 3. Run the development server
+
+Start the backend (`uvicorn app.main:app --reload` from `backend/`) and then start Vite from `frontend/` (or from the repository root as shown):
+
+```bash
+cd frontend
+npm run dev
+```
+
+- Frontend URL: `http://127.0.0.1:5173`
+
+### 4. Lint, test, and build
+
+From the repository root (or run the `npm` commands directly inside `frontend/`):
+
+```bash
+cd frontend
+npm run lint
+npm run test
+npm run build
+```
+
+For a production build targeting a deployed HTTPS API, run from the `frontend/` directory:
+
+```bash
+cd frontend
+VITE_API_BASE_URL=https://api.yourdomain.com/api/v1 npm run build
+```
+
+Production static assets are emitted to `frontend/dist/`.
+
+---
+
+## Security & API Limitations
+
+- **Token storage**: Because the backend issues Bearer JWTs from `POST /api/v1/auth/login` rather than `HttpOnly` refresh/session cookies, the frontend stores the short-lived `access_token` and expiry timestamp in `localStorage`, strips it on logout or `401` responses, and never logs tokens to the console. For public production deployments, avoid untrusted third-party scripts (strict CSP) or migrate token transport to `HttpOnly`, `Secure`, `SameSite` cookies.
+- **CORS**: `backend/app/main.py` enables `CORSMiddleware` scoped strictly to `settings.cors_origins` (`CORS_ALLOWED_ORIGINS`) with `allow_credentials=False` and explicit `Authorization` / `Content-Type` headers. Set `CORS_ALLOWED_ORIGINS` to your deployed frontend origin(s) in production.
+- **Clinic discovery gap**: The backend API currently exposes `POST /api/v1/clinics` and `GET /api/v1/clinics/{clinic_id}` (no global `GET /api/v1/clinics` listing of a user's memberships). First-time members joining an existing clinic connect once via its numeric Clinic ID; connected workspaces are remembered per user in the browser.
+- **Reactivation**: Deactivated clinic members, patients, doctors, and clinics are soft-deactivated and excluded from default list endpoints; reactivation endpoints are not implemented in the backend API.
+
+---
+
+## Deployment Checklist
+
+1. Set `APP_ENV=production`, `APP_DEBUG=false`, a cryptographically random `JWT_SECRET_KEY` (32+ bytes), and production MySQL credentials in backend environment variables.
+2. Restrict `CORS_ALLOWED_ORIGINS` to exact HTTPS frontend origins.
+3. From `backend/`, run `alembic upgrade head` against the production MySQL database.
+4. From the `frontend/` directory, build the production frontend bundle (VITE_API_BASE_URL=https://api.yourdomain.com/api/v1 npm run build) and serve `frontend/dist/` over HTTPS (configuring SPA fallback to `index.html`).
+5. From `backend/`, run FastAPI behind TLS/HTTPS using an ASGI process manager (`uvicorn app.main:app --host 0.0.0.0 --port 8000`).

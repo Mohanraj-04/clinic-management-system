@@ -48,3 +48,28 @@ def test_database_health_check_unavailable(monkeypatch) -> None:
         "database": "unavailable",
         "detail": "Database connection failed.",
     }
+
+
+def test_cors_allows_configured_frontend_origin_and_blocks_unknown_origin() -> None:
+    allowed_response = client.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization,Content-Type",
+        },
+    )
+    assert allowed_response.status_code == 200
+    assert (
+        allowed_response.headers.get("access-control-allow-origin")
+        == "http://localhost:5173"
+    )
+
+    blocked_response = client.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "https://untrusted.example.com",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert "access-control-allow-origin" not in blocked_response.headers

@@ -24,12 +24,22 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str = ""
     jwt_access_token_expire_minutes: int = Field(default=30, ge=1)
+    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """Parse configured comma-separated CORS allowed origins."""
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.cors_allowed_origins.split(",")
+            if origin.strip()
+        ]
 
     @property
     def database_url(self) -> URL:
