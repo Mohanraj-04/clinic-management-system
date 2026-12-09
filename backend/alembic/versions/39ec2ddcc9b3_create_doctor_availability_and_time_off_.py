@@ -28,7 +28,7 @@ def upgrade() -> None:
         sa.Column('day_of_week', sa.Integer(), nullable=False),
         sa.Column('start_time', sa.Time(), nullable=False),
         sa.Column('end_time', sa.Time(), nullable=False),
-        sa.Column('is_active', sa.Boolean(), server_default=sa.text("1"), nullable=False),
+        sa.Column('is_active', sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column(
             'created_at',
             sa.DateTime(timezone=True),
@@ -78,7 +78,7 @@ def upgrade() -> None:
         sa.Column('start_date', sa.Date(), nullable=False),
         sa.Column('end_date', sa.Date(), nullable=False),
         sa.Column('reason', sa.String(length=255), nullable=True),
-        sa.Column('is_active', sa.Boolean(), server_default=sa.text("1"), nullable=False),
+        sa.Column('is_active', sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column(
             'created_at',
             sa.DateTime(timezone=True),

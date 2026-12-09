@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Calendar,
   Edit3,
@@ -9,11 +9,12 @@ import {
   Users,
 } from "lucide-react";
 import { listAppointments } from "../api/appointments";
+import { listDoctors } from "../api/doctors";
 import {
   createPatient,
   deactivatePatient,
   getPatient,
-  listPatients,
+  searchPatients,
   updatePatient,
 } from "../api/patients";
 import { AppointmentStatusBadge } from "../components/ui/Badge";
@@ -30,7 +31,11 @@ import { Input } from "../components/ui/FormFields";
 import { Modal } from "../components/ui/Modal";
 import { useClinic } from "../context/ClinicContext";
 import { useToast } from "../context/ToastContext";
-import { formatCalendarDate, formatZonedDateTime } from "../utils/datetime";
+import {
+  formatCalendarDate,
+  formatZonedDateTime,
+  getTodayInTimeZone,
+} from "../utils/datetime";
 import {
   canEditPatient,
   canManagePatients,
@@ -50,7 +55,10 @@ export function PatientsPage() {
   const canEdit = canEditPatient(role);
   const canDeactivate = isOwnerOrAdmin(role);
 
+  const PAGE_SIZE = 25;
   const [patients, setPatients] = useState([]);
+  const [totalPatients, setTotalPatients] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState("");
@@ -64,13 +72,17 @@ export function PatientsPage() {
   const [dob, setDob] = useState("");
   const [formErrors, setFormErrors] = useState({});
   const [submitError, setSubmitError] = useState(null);
+  const [allowSharedPhone, setAllowSharedPhone] = useState(false);
+  const [sharedPhoneCandidates, setSharedPhoneCandidates] = useState([]);
   const [saving, setSaving] = useState(false);
 
   // Patient Detail modal
   const [detailPatient, setDetailPatient] = useState(null);
   const [detailAppointments, setDetailAppointments] = useState([]);
+  const [doctorsMap, setDoctorsMap] = useState(() => new Map());
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState(null);
+  const detailReqIdRef = useRef(0);
 
   // Deactivate dialog
   const [deactivateTarget, setDeactivateTarget] = useState(null);
@@ -82,30 +94,23 @@ export function PatientsPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await listPatients(clinicId);
-      setPatients(data);
+      const data = await searchPatients(clinicId, {
+        q: search.trim() || undefined,
+        limit: PAGE_SIZE,
+        offset,
+      });
+      setPatients(data?.items || []);
+      setTotalPatients(data?.total ?? 0);
     } catch (err) {
       setError(err?.message || "Failed to load patients.");
     } finally {
       setLoading(false);
     }
-  }, [clinicId]);
+  }, [clinicId, search, offset]);
 
   useEffect(() => {
     loadPatients();
   }, [loadPatients]);
-
-  const filteredPatients = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return patients;
-    return patients.filter(
-      (p) =>
-        p.full_name.toLowerCase().includes(q) ||
-        (p.email && p.email.toLowerCase().includes(q)) ||
-        (p.phone && p.phone.toLowerCase().includes(q)) ||
-        String(p.id) === q
-    );
-  }, [patients, search]);
 
   const openCreateModal = () => {
     setEditingPatient(null);
@@ -115,6 +120,8 @@ export function PatientsPage() {
     setDob("");
     setFormErrors({});
     setSubmitError(null);
+    setAllowSharedPhone(false);
+    setSharedPhoneCandidates([]);
     setFormOpen(true);
   };
 
@@ -126,25 +133,40 @@ export function PatientsPage() {
     setDob(patient.date_of_birth || "");
     setFormErrors({});
     setSubmitError(null);
+    setAllowSharedPhone(false);
+    setSharedPhoneCandidates([]);
     setFormOpen(true);
   };
 
   const openDetailModal = async (patient) => {
+    const reqId = ++detailReqIdRef.current;
     setDetailPatient(patient);
     setDetailAppointments([]);
     setDetailError(null);
     setLoadingDetail(true);
     try {
-      const [freshPatient, appts] = await Promise.all([
+      const [freshPatient, appts, docsList] = await Promise.all([
         getPatient(clinicId, patient.id),
-        listAppointments(clinicId, { patient_id: patient.id, limit: 25 }),
+        listAppointments(clinicId, {
+          patient_id: patient.id,
+          order: "desc",
+          limit: 25,
+        }),
+        listDoctors(clinicId).catch(() => []),
       ]);
+      if (detailReqIdRef.current !== reqId) return;
       setDetailPatient(freshPatient);
       setDetailAppointments(appts.items || []);
+      if (Array.isArray(docsList) && docsList.length > 0) {
+        setDoctorsMap(new Map(docsList.map((d) => [d.id, d])));
+      }
     } catch (err) {
+      if (detailReqIdRef.current !== reqId) return;
       setDetailError(err?.message || "Unable to load patient details.");
     } finally {
-      setLoadingDetail(false);
+      if (detailReqIdRef.current === reqId) {
+        setLoadingDetail(false);
+      }
     }
   };
 
@@ -160,7 +182,7 @@ export function PatientsPage() {
     }
     const phoneErr = validatePhoneOptional(phone);
     if (phoneErr) errors.phone = phoneErr;
-    const dobErr = validateDateOfBirthOptional(dob);
+    const dobErr = validateDateOfBirthOptional(dob, clinicTimezone);
     if (dobErr) errors.date_of_birth = dobErr;
 
     if (Object.keys(errors).length > 0) {
@@ -173,6 +195,7 @@ export function PatientsPage() {
       email: email.trim() || null,
       phone: phone.trim() || null,
       date_of_birth: dob || null,
+      allow_shared_phone_create: allowSharedPhone,
     };
 
     setFormErrors({});
@@ -189,6 +212,12 @@ export function PatientsPage() {
       await loadPatients();
     } catch (err) {
       if (err?.fieldErrors) setFormErrors(err.fieldErrors);
+      if (
+        err?.status === 409 &&
+        err?.code === "SHARED_PHONE_CONFIRMATION_REQUIRED"
+      ) {
+        setSharedPhoneCandidates(err.candidates || []);
+      }
       setSubmitError(err?.message || "Unable to save patient record.");
     } finally {
       setSaving(false);
@@ -239,19 +268,22 @@ export function PatientsPage() {
               aria-label="Search patients"
               placeholder="Search by name, email, phone, or ID..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setOffset(0);
+              }}
               className="w-full h-9 pl-9 pr-3 text-sm bg-white text-slate-900 placeholder:text-slate-400 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
             />
           </div>
           <span className="text-xs text-slate-500 tabular-nums">
-            Showing {filteredPatients.length} of {patients.length} active
-            patients
+            Showing {patients.length === 0 ? 0 : offset + 1}–
+            {offset + patients.length} of {totalPatients} active patients
           </span>
         </div>
 
         {loading ? (
           <LoadingState label="Loading patients..." />
-        ) : filteredPatients.length === 0 ? (
+        ) : patients.length === 0 ? (
           <EmptyState
             icon={Users}
             title={
@@ -286,7 +318,7 @@ export function PatientsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
-                {filteredPatients.map((patient) => (
+                {patients.map((patient) => (
                   <tr key={patient.id} className="hover:bg-slate-50/70">
                     <td className="py-3 px-5">
                       <button
@@ -351,6 +383,34 @@ export function PatientsPage() {
                 ))}
               </tbody>
             </table>
+            {totalPatients > PAGE_SIZE ? (
+              <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-500 tabular-nums">
+                  Page {Math.floor(offset / PAGE_SIZE) + 1} of{" "}
+                  {Math.max(1, Math.ceil(totalPatients / PAGE_SIZE))}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={offset === 0}
+                    onClick={() =>
+                      setOffset((prev) => Math.max(0, prev - PAGE_SIZE))
+                    }
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={offset + PAGE_SIZE >= totalPatients}
+                    onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         )}
       </Card>
@@ -418,17 +478,44 @@ export function PatientsPage() {
             label="Phone number"
             type="tel"
             placeholder="+91 98765 43210"
-            hint="7 to 15 digits."
+            hint="Use +country code for international numbers or local 10 digits."
             value={phone}
-            onChange={(e) => setPhone(e.target.value)}
+            onChange={(e) => {
+              setPhone(e.target.value);
+              setAllowSharedPhone(false);
+              setSharedPhoneCandidates([]);
+            }}
             error={formErrors.phone}
           />
+
+          {sharedPhoneCandidates.length > 0 ? (
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 space-y-2 text-xs text-amber-900">
+              <p className="font-medium">
+                Existing patient(s) already use this phone number:
+              </p>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {sharedPhoneCandidates.map((candidate) => (
+                  <li key={candidate.id}>
+                    {candidate.full_name} (ID #{candidate.id})
+                  </li>
+                ))}
+              </ul>
+              <label className="flex items-center gap-2 font-medium cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={allowSharedPhone}
+                  onChange={(e) => setAllowSharedPhone(e.target.checked)}
+                />
+                Confirm sharing this phone with existing family member(s)
+              </label>
+            </div>
+          ) : null}
 
           <Input
             label="Date of birth"
             type="date"
             min="1900-01-01"
-            max={new Date().toISOString().slice(0, 10)}
+            max={getTodayInTimeZone(clinicTimezone)}
             value={dob}
             onChange={(e) => setDob(e.target.value)}
             error={formErrors.date_of_birth}
@@ -439,7 +526,10 @@ export function PatientsPage() {
       {/* Patient Detail Modal */}
       <Modal
         open={Boolean(detailPatient)}
-        onClose={() => setDetailPatient(null)}
+        onClose={() => {
+          detailReqIdRef.current += 1;
+          setDetailPatient(null);
+        }}
         title={detailPatient?.full_name || "Patient details"}
         description={
           detailPatient ? `Patient ID #${detailPatient.id}` : undefined
@@ -452,6 +542,7 @@ export function PatientsPage() {
                 variant="secondary"
                 onClick={() => {
                   const target = detailPatient;
+                  detailReqIdRef.current += 1;
                   setDetailPatient(null);
                   openEditModal(target);
                 }}
@@ -459,7 +550,14 @@ export function PatientsPage() {
                 Edit patient
               </Button>
             ) : null}
-            <Button onClick={() => setDetailPatient(null)}>Close</Button>
+            <Button
+              onClick={() => {
+                detailReqIdRef.current += 1;
+                setDetailPatient(null);
+              }}
+            >
+              Close
+            </Button>
           </>
         }
       >
@@ -472,7 +570,7 @@ export function PatientsPage() {
               />
             ) : null}
 
-            <dl className="grid grid-cols-2 gap-3 text-sm bg-slate-50 border border-slate-200 rounded-md p-4">
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm bg-slate-50 border border-slate-200 rounded-md p-4">
               <div>
                 <dt className="text-xs text-slate-500">Email</dt>
                 <dd className="text-slate-900 font-medium mt-0.5">
@@ -527,7 +625,8 @@ export function PatientsPage() {
                           {formatZonedDateTime(appt.starts_at, clinicTimezone)}
                         </p>
                         <p className="text-slate-500">
-                          Doctor #{appt.doctor_id}
+                          {doctorsMap.get(appt.doctor_id)?.user?.full_name ||
+                            `Doctor #${appt.doctor_id}`}
                           {appt.reason ? ` · ${appt.reason}` : ""}
                         </p>
                       </div>

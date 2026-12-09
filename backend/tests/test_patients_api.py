@@ -150,7 +150,12 @@ def test_patient_model_and_migration_metadata() -> None:
         "full_name",
         "email",
         "phone",
+        "phone_e164",
+        "phone_digits",
         "date_of_birth",
+        "shared_phone_authorized_by_user_id",
+        "shared_phone_authorized_by_api_key_id",
+        "shared_phone_authorized_at",
         "is_active",
         "created_at",
         "updated_at",
@@ -169,11 +174,19 @@ def test_patient_model_and_migration_metadata() -> None:
         fk.parent.name: (fk.target_fullname, fk.ondelete)
         for fk in table.foreign_keys
     }
-    assert fk_map == {"clinic_id": ("clinics.id", "RESTRICT")}
+    assert fk_map == {
+        "clinic_id": ("clinics.id", "RESTRICT"),
+        "shared_phone_authorized_by_user_id": ("users.id", "SET NULL"),
+        "shared_phone_authorized_by_api_key_id": ("api_keys.id", "SET NULL"),
+    }
     assert {
         idx.name: [col.name for col in idx.columns]
         for idx in table.indexes
-    } == {"ix_patients_clinic_id_is_active": ["clinic_id", "is_active"]}
+    } == {
+        "ix_patients_clinic_id_is_active": ["clinic_id", "is_active"],
+        "ix_patients_clinic_active_phone_e164": ["clinic_id", "is_active", "phone_e164"],
+        "ix_patients_clinic_active_phone_digits": ["clinic_id", "is_active", "phone_digits"],
+    }
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)

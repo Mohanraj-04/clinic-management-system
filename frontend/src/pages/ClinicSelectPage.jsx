@@ -1,17 +1,18 @@
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   Building2,
   LogOut,
   Plus,
+  RefreshCw,
   Trash2,
   Info,
 } from "lucide-react";
 import { RoleBadge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
-import { ErrorAlert } from "../components/ui/Feedback";
+import { EmptyState, ErrorAlert, LoadingState } from "../components/ui/Feedback";
 import { Input, Textarea } from "../components/ui/FormFields";
 import { useAuth } from "../context/AuthContext";
 import { useClinic } from "../context/ClinicContext";
@@ -21,12 +22,24 @@ import {
   slugifyName,
   validateClinicSlug,
   validateEmail,
+  validateIanaTimeZone,
   validatePhoneOptional,
 } from "../utils/validators";
+
+function resolveSafeRedirectTarget(from) {
+  if (!from || typeof from.pathname !== "string") return "/";
+  const path = from.pathname.startsWith("/") ? from.pathname : "/";
+  if (path === "/clinics/select") return "/";
+  return `${path}${from.search || ""}${from.hash || ""}`;
+}
 
 export function ClinicSelectPage() {
   const { user, logout } = useAuth();
   const {
+    availableClinics,
+    isLoadingAvailableClinics,
+    availableClinicsError,
+    refreshAvailableClinics,
     rememberedClinics,
     selectClinic,
     createAndSelectClinic,
@@ -36,13 +49,24 @@ export function ClinicSelectPage() {
   } = useClinic();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnToPath = resolveSafeRedirectTarget(location.state?.from);
 
   const timezones = useMemo(() => getSupportedTimezones(), []);
+  const availableClinicIds = useMemo(
+    () => new Set(availableClinics.map((c) => c.id)),
+    [availableClinics]
+  );
+  const recentOnlyClinics = useMemo(
+    () => rememberedClinics.filter((c) => !availableClinicIds.has(c.id)),
+    [availableClinicIds, rememberedClinics]
+  );
 
   // Connect existing clinic by ID
   const [joinId, setJoinId] = useState("");
   const [joinError, setJoinError] = useState(null);
   const [joiningId, setJoiningId] = useState(null);
+  const [joiningSource, setJoiningSource] = useState(null);
 
   // Create new clinic
   const [name, setName] = useState("");
@@ -56,17 +80,19 @@ export function ClinicSelectPage() {
   const [createSubmitError, setCreateSubmitError] = useState(null);
   const [creating, setCreating] = useState(false);
 
-  const handleOpenClinic = async (clinicId) => {
+  const handleOpenClinic = async (clinicId, source = "list") => {
     setJoinError(null);
     clearClinicError();
     setJoiningId(clinicId);
+    setJoiningSource(source);
     try {
       await selectClinic(Number(clinicId));
-      navigate("/", { replace: true });
+      navigate(returnToPath, { replace: true });
     } catch (err) {
       setJoinError(err?.message || "Unable to open clinic.");
     } finally {
       setJoiningId(null);
+      setJoiningSource(null);
     }
   };
 
@@ -77,7 +103,7 @@ export function ClinicSelectPage() {
       setJoinError("Enter a valid positive numeric Clinic ID.");
       return;
     }
-    await handleOpenClinic(numeric);
+    await handleOpenClinic(numeric, "manual");
   };
 
   const handleNameChange = (value) => {
@@ -95,7 +121,8 @@ export function ClinicSelectPage() {
     if (!name.trim()) errors.name = "Clinic name is required.";
     const slugErr = validateClinicSlug(slug);
     if (slugErr) errors.slug = slugErr;
-    if (!timezone.trim()) errors.timezone = "IANA timezone is required.";
+    const tzErr = validateIanaTimeZone(timezone);
+    if (tzErr) errors.timezone = tzErr;
     if (email.trim()) {
       const emailErr = validateEmail(email);
       if (emailErr) errors.email = emailErr;
@@ -120,7 +147,7 @@ export function ClinicSelectPage() {
         address: address.trim() || null,
       });
       showToast(`Clinic "${created.name}" created.`);
-      navigate("/", { replace: true });
+      navigate(returnToPath, { replace: true });
     } catch (err) {
       if (err?.fieldErrors) {
         setCreateErrors(err.fieldErrors);
@@ -139,7 +166,7 @@ export function ClinicSelectPage() {
             <Building2 className="w-4 h-4" />
           </div>
           <span className="text-sm font-semibold text-slate-900">
-            Vespera Clinic
+            Valoxis Clinic OS
           </span>
         </div>
 
@@ -180,14 +207,81 @@ export function ClinicSelectPage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-6 space-y-6">
-            {rememberedClinics.length > 0 ? (
+            <Card>
+              <CardHeader
+                title="Your clinics"
+                description="Active clinics linked to your account across all sessions."
+                action={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => refreshAvailableClinics()}
+                    disabled={isLoadingAvailableClinics}
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        isLoadingAvailableClinics ? "animate-spin" : ""
+                      }`}
+                    />
+                    Refresh
+                  </Button>
+                }
+              />
+              {availableClinicsError ? (
+                <div className="p-4">
+                  <ErrorAlert message={availableClinicsError} />
+                </div>
+              ) : isLoadingAvailableClinics && availableClinics.length === 0 ? (
+                <LoadingState label="Loading your clinic memberships..." />
+              ) : availableClinics.length === 0 ? (
+                <EmptyState
+                  icon={Building2}
+                  title="No active clinics yet"
+                  description="Create your first clinic workspace or enter a Clinic ID below if an admin invited you."
+                />
+              ) : (
+                <div className="divide-y divide-slate-200">
+                  {availableClinics.map((item) => (
+                    <div
+                      key={item.id}
+                      className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-medium text-slate-900 truncate">
+                            {item.name}
+                          </p>
+                          {item.role ? <RoleBadge role={item.role} /> : null}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                          ID #{item.id} · {item.slug} · {item.timezone}
+                        </p>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={joiningId !== null}
+                        loading={joiningSource === "list" && joiningId === item.id}
+                        onClick={() => handleOpenClinic(item.id, "list")}
+                      >
+                        Open
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            {recentOnlyClinics.length > 0 ? (
               <Card>
                 <CardHeader
-                  title="Your recent clinics"
-                  description="Connected workspaces saved for your account in this browser."
+                  title="Recent browser shortcuts"
+                  description="Saved workspaces previously opened in this browser."
                 />
                 <div className="divide-y divide-slate-200">
-                  {rememberedClinics.map((item) => (
+                  {recentOnlyClinics.map((item) => (
                     <div
                       key={item.id}
                       className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
@@ -207,8 +301,11 @@ export function ClinicSelectPage() {
                         <Button
                           variant="secondary"
                           size="sm"
-                          loading={joiningId === item.id}
-                          onClick={() => handleOpenClinic(item.id)}
+                          disabled={joiningId !== null}
+                          loading={
+                            joiningSource === "list" && joiningId === item.id
+                          }
+                          onClick={() => handleOpenClinic(item.id, "list")}
                         >
                           Open
                           <ArrowRight className="w-3.5 h-3.5" />
@@ -234,7 +331,11 @@ export function ClinicSelectPage() {
                 title="Open clinic by ID"
                 description="If an owner or admin added you to a clinic, enter its Clinic ID."
               />
-              <form onSubmit={handleJoinSubmit} className="p-5 space-y-4">
+              <form
+                onSubmit={handleJoinSubmit}
+                noValidate
+                className="p-5 space-y-4"
+              >
                 {joinError ? (
                   <ErrorAlert
                     message={joinError}
@@ -256,16 +357,15 @@ export function ClinicSelectPage() {
                   <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                   <span>
                     The backend verifies your active clinic membership directly
-                    when opening a clinic. Global user-clinic discovery is not yet
-                    exposed by the API, so first-time connection requires the
-                    numeric Clinic ID.
+                    when opening a clinic by ID.
                   </span>
                 </div>
 
                 <Button
                   type="submit"
                   variant="secondary"
-                  loading={joiningId !== null && joiningId === Number(joinId)}
+                  disabled={joiningId !== null && joiningSource !== "manual"}
+                  loading={joiningSource === "manual" && joiningId !== null}
                 >
                   Connect clinic
                   <ArrowRight className="w-3.5 h-3.5" />

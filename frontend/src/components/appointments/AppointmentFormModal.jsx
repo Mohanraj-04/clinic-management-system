@@ -37,9 +37,11 @@ export function AppointmentFormModal({
   const [endTime, setEndTime] = useState("10:30");
   const [endTouched, setEndTouched] = useState(false);
   const [reason, setReason] = useState("");
+  const [feeAmount, setFeeAmount] = useState("0.00");
 
   const [scheduleHint, setScheduleHint] = useState({
     loading: false,
+    error: null,
     availability: [],
     timeOff: [],
   });
@@ -77,6 +79,7 @@ export function AppointmentFormModal({
       setEndTime(addMinutesToTimeString("10:00", defaultDuration) || "10:30");
       setEndTouched(false);
       setReason("");
+      setFeeAmount("0.00");
     }
     // Only reset form fields when modal opens or switches target appointment
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -89,8 +92,15 @@ export function AppointmentFormModal({
     }
     if (!doctorId && doctors[0]) {
       setDoctorId(String(doctors[0].id));
+      if (!endTouched && startTime) {
+        const computed = addMinutesToTimeString(
+          startTime,
+          doctors[0].consultation_duration_minutes || 30
+        );
+        if (computed) setEndTime(computed);
+      }
     }
-  }, [open, isEditing, patientId, doctorId, patients, doctors]);
+  }, [open, isEditing, patientId, doctorId, patients, doctors, endTouched, startTime]);
 
   const selectedDoctor = useMemo(
     () => doctors.find((d) => String(d.id) === String(doctorId)) || null,
@@ -100,11 +110,16 @@ export function AppointmentFormModal({
   // Load selected doctor's availability & time-off hints
   useEffect(() => {
     if (!open || !clinicId || !doctorId) {
-      setScheduleHint({ loading: false, availability: [], timeOff: [] });
+      setScheduleHint({
+        loading: false,
+        error: null,
+        availability: [],
+        timeOff: [],
+      });
       return;
     }
     let active = true;
-    setScheduleHint((prev) => ({ ...prev, loading: true }));
+    setScheduleHint((prev) => ({ ...prev, loading: true, error: null }));
     Promise.all([
       getDoctorAvailability(clinicId, Number(doctorId)),
       getDoctorTimeOff(clinicId, Number(doctorId)),
@@ -113,14 +128,21 @@ export function AppointmentFormModal({
         if (active) {
           setScheduleHint({
             loading: false,
+            error: null,
             availability: availability.filter((a) => a.is_active),
             timeOff: timeOff.filter((t) => t.is_active),
           });
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (active) {
-          setScheduleHint({ loading: false, availability: [], timeOff: [] });
+          setScheduleHint({
+            loading: false,
+            error:
+              err?.message || "Unable to load this doctor's working hours.",
+            availability: [],
+            timeOff: [],
+          });
         }
       });
     return () => {
@@ -135,6 +157,11 @@ export function AppointmentFormModal({
       const computedEnd = addMinutesToTimeString(value, duration);
       if (computedEnd) {
         setEndTime(computedEnd);
+      } else {
+        setEndTime("");
+        setSubmitError(
+          "Selected start time plus consultation duration crosses midnight."
+        );
       }
     }
   };
@@ -147,6 +174,8 @@ export function AppointmentFormModal({
       const computedEnd = addMinutesToTimeString(startTime, duration);
       if (computedEnd) {
         setEndTime(computedEnd);
+      } else {
+        setEndTime("");
       }
     }
   };
@@ -252,12 +281,19 @@ export function AppointmentFormModal({
           setSaving(false);
           return;
         }
+        const numericFee = Number(feeAmount || 0);
+        if (Number.isNaN(numericFee) || numericFee < 0) {
+          setSubmitError("Consultation fee must be 0.00 or higher.");
+          setSaving(false);
+          return;
+        }
         saved = await createAppointment(clinicId, {
           patient_id: Number(patientId),
           doctor_id: Number(doctorId),
           starts_at: startResolved.iso,
           ends_at: endResolved.iso,
           reason: reason.trim() || null,
+          fee_amount: numericFee.toFixed(2),
         });
         showToast("Appointment scheduled.");
       }
@@ -367,6 +403,8 @@ export function AppointmentFormModal({
             </div>
             {scheduleHint.loading ? (
               <p className="text-slate-500">Checking availability...</p>
+            ) : scheduleHint.error ? (
+              <p className="text-rose-700">{scheduleHint.error}</p>
             ) : scheduleHint.availability.length === 0 ? (
               <p className="text-amber-700">
                 No recurring weekly working hours configured for this doctor yet.
@@ -429,6 +467,18 @@ export function AppointmentFormModal({
             }}
           />
         </div>
+
+        {!isEditing ? (
+          <Input
+            label="Consultation fee (INR)"
+            type="number"
+            min="0"
+            step="0.01"
+            value={feeAmount}
+            onChange={(e) => setFeeAmount(e.target.value)}
+            hint="Defaults to ₹0.00; payment can be collected from the OPD Queue board."
+          />
+        ) : null}
 
         <Textarea
           label="Visit reason / notes (optional)"

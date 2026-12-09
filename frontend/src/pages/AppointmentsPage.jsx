@@ -9,10 +9,14 @@ import {
 } from "lucide-react";
 import { listAppointments } from "../api/appointments";
 import { listDoctors } from "../api/doctors";
-import { listPatients } from "../api/patients";
+import { searchPatients } from "../api/patients";
 import { AppointmentDetailModal } from "../components/appointments/AppointmentDetailModal";
 import { AppointmentFormModal } from "../components/appointments/AppointmentFormModal";
-import { AppointmentStatusBadge } from "../components/ui/Badge";
+import {
+  AppointmentStatusBadge,
+  PaymentStatusBadge,
+  SourceBadge,
+} from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import {
@@ -33,9 +37,9 @@ const PAGE_LIMIT = 20;
 
 const STATUS_OPTIONS = [
   { value: "", label: "All statuses" },
-  { value: "scheduled", label: "Scheduled" },
-  { value: "confirmed", label: "Confirmed" },
+  { value: "booked", label: "Booked" },
   { value: "checked_in", label: "Checked In" },
+  { value: "in_consultation", label: "In Consultation" },
   { value: "completed", label: "Completed" },
   { value: "cancelled", label: "Cancelled" },
   { value: "no_show", label: "No Show" },
@@ -63,34 +67,32 @@ export function AppointmentsPage() {
   const [error, setError] = useState(null);
 
   // Modals
-  const [formOpen, setFormOpen] = useState(
-    () => searchParams.get("new") === "1"
-  );
+  const [formOpen, setFormOpen] = useState(false);
   const [editingAppt, setEditingAppt] = useState(null);
   const [selectedAppt, setSelectedAppt] = useState(null);
 
   useEffect(() => {
-    if (searchParams.get("new") === "1" && canBook) {
+    if (directoryReady && searchParams.get("new") === "1" && canBook) {
       setEditingAppt(null);
       setFormOpen(true);
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete("new");
       setSearchParams(nextParams, { replace: true });
     }
-  }, [searchParams, setSearchParams, canBook]);
+  }, [directoryReady, searchParams, setSearchParams, canBook]);
 
   const loadDirectory = useCallback(async () => {
     if (!clinicId) return;
     setDirectoryReady(false);
     try {
-      const [patientsData, doctorsData] = await Promise.all([
-        listPatients(clinicId),
+      const [patientsRes, doctorsData] = await Promise.all([
+        searchPatients(clinicId, { limit: 100 }),
         listDoctors(clinicId),
       ]);
-      setPatients(patientsData);
+      setPatients(patientsRes?.items || []);
       setDoctors(doctorsData);
-    } catch {
-      // Directory error surfaced by primary appointments loader if endpoint inaccessible
+    } catch (err) {
+      setError((prev) => prev || err?.message || "Failed to load patient and doctor directory.");
     } finally {
       setDirectoryReady(true);
     }
@@ -323,6 +325,7 @@ export function AppointmentsPage() {
               ) : canBook ? (
                 <Button
                   size="sm"
+                  disabled={!directoryReady}
                   onClick={() => {
                     setEditingAppt(null);
                     setFormOpen(true);
@@ -340,10 +343,10 @@ export function AppointmentsPage() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="py-2.5 px-5">Date &amp; time</th>
+                    <th className="py-2.5 px-5">Date &amp; time / Token</th>
                     <th className="py-2.5 px-3">Patient</th>
                     <th className="py-2.5 px-3">Doctor</th>
-                    <th className="py-2.5 px-3">Reason</th>
+                    <th className="py-2.5 px-3">Fee / Payment</th>
                     <th className="py-2.5 px-3">Status</th>
                     <th className="py-2.5 px-5 text-right">Actions</th>
                   </tr>
@@ -358,9 +361,16 @@ export function AppointmentsPage() {
                         className="hover:bg-slate-50/70 transition-colors"
                       >
                         <td className="py-3 px-5 whitespace-nowrap">
-                          <p className="font-medium text-slate-900 tabular-nums">
-                            {formatZonedDate(appt.starts_at, clinicTimezone)}
-                          </p>
+                          <div className="flex items-center gap-2">
+                            <p className="font-medium text-slate-900 tabular-nums">
+                              {formatZonedDate(appt.starts_at, clinicTimezone)}
+                            </p>
+                            {appt.token_number != null ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-semibold tabular-nums">
+                                #{appt.token_number}
+                              </span>
+                            ) : null}
+                          </div>
                           <p className="text-xs text-slate-500 tabular-nums">
                             {formatZonedTime(appt.starts_at, clinicTimezone)} –{" "}
                             {formatZonedTime(appt.ends_at, clinicTimezone)}
@@ -368,31 +378,39 @@ export function AppointmentsPage() {
                         </td>
                         <td className="py-3 px-3">
                           <p className="font-medium text-slate-900">
-                            {patient?.full_name ||
+                            {appt.patient_name ||
+                              patient?.full_name ||
                               `Patient #${appt.patient_id}`}
                           </p>
-                          {patient?.phone ? (
-                            <p className="text-xs text-slate-500 tabular-nums">
-                              {patient.phone}
-                            </p>
-                          ) : null}
                         </td>
                         <td className="py-3 px-3">
                           <p className="text-slate-900">
-                            {doctor?.user?.full_name ||
+                            {appt.doctor_name ||
+                              doctor?.user?.full_name ||
                               `Doctor #${appt.doctor_id}`}
                           </p>
-                          {doctor?.specialty ? (
+                          {appt.doctor_specialty || doctor?.specialty ? (
                             <p className="text-xs text-slate-500">
-                              {doctor.specialty}
+                              {appt.doctor_specialty || doctor.specialty}
                             </p>
                           ) : null}
                         </td>
-                        <td className="py-3 px-3 text-xs text-slate-600 max-w-[220px] truncate">
-                          {appt.reason || "—"}
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="flex flex-col gap-1 items-start">
+                            <span className="text-xs font-medium text-slate-900 tabular-nums">
+                              ₹{Number(appt.fee_amount ?? 0).toFixed(2)}
+                            </span>
+                            <PaymentStatusBadge
+                              status={appt.payment_status}
+                              mode={appt.payment_mode}
+                            />
+                          </div>
                         </td>
                         <td className="py-3 px-3">
-                          <AppointmentStatusBadge status={appt.status} />
+                          <div className="flex flex-col gap-1 items-start">
+                            <AppointmentStatusBadge status={appt.status} />
+                            <SourceBadge source={appt.source} />
+                          </div>
                         </td>
                         <td className="py-3 px-5 text-right">
                           <Button
@@ -410,10 +428,12 @@ export function AppointmentsPage() {
               </table>
             </div>
 
-            {total > PAGE_LIMIT ? (
+            {total > PAGE_LIMIT || offset > 0 ? (
               <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
                 <span className="tabular-nums">
-                  Showing {startRow}–{endRow} of {total}
+                  {appointments.length === 0
+                    ? `0 items on this page (${total} total)`
+                    : `Showing ${startRow}–${endRow} of ${total}`}
                 </span>
                 <div className="flex items-center gap-2">
                   <Button

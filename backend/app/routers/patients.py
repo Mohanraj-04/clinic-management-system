@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -7,15 +7,20 @@ from app.models.clinic_membership import ClinicMembership, ClinicRole
 from app.schemas.patient import (
     PatientCreateRequest,
     PatientResponse,
+    PatientSearchResponse,
     PatientUpdateRequest,
 )
+from app.services.clinic_membership_service import InactiveClinicError
 from app.services.patient_service import (
     InactivePatientError,
     PatientNotFoundError,
+    SharedPhoneConflictError,
+    SharedPhonePermissionError,
     create_patient,
     deactivate_patient,
     get_patient,
     list_patients,
+    list_patients_paginated,
     update_patient,
 )
 
@@ -26,6 +31,11 @@ router = APIRouter(
 
 
 def _raise_patient_http_error(exc: Exception) -> None:
+    if isinstance(exc, (InactiveClinicError, SharedPhonePermissionError)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
     if isinstance(exc, PatientNotFoundError):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -35,6 +45,22 @@ def _raise_patient_http_error(exc: Exception) -> None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
+        ) from exc
+    if isinstance(exc, SharedPhoneConflictError):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": exc.code,
+                "message": exc.message,
+                "candidates": [
+                    {
+                        "id": c.id,
+                        "full_name": c.full_name,
+                        "birth_year": c.birth_year,
+                    }
+                    for c in exc.candidates
+                ],
+            },
         ) from exc
     raise exc
 
@@ -56,12 +82,44 @@ def create_patient_endpoint(
     db: Session = Depends(get_db),
 ) -> PatientResponse:
     """Create a patient within the clinic (owner, admin, or receptionist)."""
-    patient = create_patient(
+    try:
+        patient = create_patient(
+            db,
+            clinic_id=membership.clinic_id,
+            payload=payload,
+            actor_user_id=membership.user_id,
+        )
+    except (InactiveClinicError, SharedPhoneConflictError) as exc:
+        _raise_patient_http_error(exc)
+    return PatientResponse.model_validate(patient)
+
+
+@router.get(
+    "/search",
+    response_model=PatientSearchResponse,
+    status_code=status.HTTP_200_OK,
+)
+def search_patients_endpoint(
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=25, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    membership: ClinicMembership = Depends(get_current_clinic_membership),
+    db: Session = Depends(get_db),
+) -> PatientSearchResponse:
+    """Paginated clinic-scoped search across active patient records."""
+    items, total = list_patients_paginated(
         db,
         clinic_id=membership.clinic_id,
-        payload=payload,
+        q=q,
+        limit=limit,
+        offset=offset,
     )
-    return PatientResponse.model_validate(patient)
+    return PatientSearchResponse(
+        items=[PatientResponse.model_validate(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get(
@@ -73,7 +131,7 @@ def list_patients_endpoint(
     membership: ClinicMembership = Depends(get_current_clinic_membership),
     db: Session = Depends(get_db),
 ) -> list[PatientResponse]:
-    """List active patients in the clinic (any active clinic member)."""
+    """List active patients in the clinic (legacy array response preserved)."""
     patients = list_patients(db, clinic_id=membership.clinic_id)
     return [PatientResponse.model_validate(patient) for patient in patients]
 
@@ -126,8 +184,15 @@ def patch_patient_endpoint(
             clinic_id=membership.clinic_id,
             patient_id=patient_id,
             payload=payload,
+            actor_membership=membership,
         )
-    except (PatientNotFoundError, InactivePatientError) as exc:
+    except (
+        InactiveClinicError,
+        PatientNotFoundError,
+        InactivePatientError,
+        SharedPhoneConflictError,
+        SharedPhonePermissionError,
+    ) as exc:
         _raise_patient_http_error(exc)
 
     return PatientResponse.model_validate(patient)
@@ -152,7 +217,7 @@ def deactivate_patient_endpoint(
             clinic_id=membership.clinic_id,
             patient_id=patient_id,
         )
-    except (PatientNotFoundError, InactivePatientError) as exc:
+    except (InactiveClinicError, PatientNotFoundError, InactivePatientError) as exc:
         _raise_patient_http_error(exc)
 
     return PatientResponse.model_validate(patient)

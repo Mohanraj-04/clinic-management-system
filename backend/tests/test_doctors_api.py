@@ -17,12 +17,14 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
 from app.models import Clinic, ClinicMembership, ClinicRole, Doctor, User
-from app.schemas.doctor import DoctorUpdateRequest
+from app.schemas.doctor import DoctorCreateRequest, DoctorUpdateRequest
 from app.services import doctor_service
 from app.services.clinic_membership_service import InactiveClinicError
 from app.services.doctor_service import (
+    DuplicateDoctorProfileError,
     InactiveDoctorError,
     InvalidDoctorMembershipError,
+    create_doctor,
     get_usable_doctor,
     update_doctor,
 )
@@ -550,3 +552,107 @@ def test_update_doctor_lock_order_and_inactive_clinic_handling(
                 doctor_id=doc_id,
                 payload=DoctorUpdateRequest(specialty="Closed"),
             )
+
+
+def test_create_doctor_integrity_error_uses_scalar_membership_id_after_rollback(
+    db_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc_user = _create_user(db_session_factory, email="docrace@clinic.example")
+    clinic = _create_clinic(db_session_factory, name="Race Clinic", slug="race-clinic")
+    doc_m = _create_membership(
+        db_session_factory,
+        user_id=doc_user.id,
+        clinic_id=clinic.id,
+        role=ClinicRole.DOCTOR,
+    )
+
+    with db_session_factory() as db:
+        seen_ids: list[int] = []
+
+        def fake_exists(session, *, clinic_membership_id: int) -> bool:
+            assert isinstance(clinic_membership_id, int)
+            seen_ids.append(clinic_membership_id)
+            return len(seen_ids) > 1
+
+        def fail_commit() -> None:
+            raise IntegrityError("INSERT", {}, Exception("duplicate doctor"))
+
+        monkeypatch.setattr(doctor_service, "_doctor_exists_for_membership", fake_exists)
+        monkeypatch.setattr(db, "commit", fail_commit)
+
+        with pytest.raises(DuplicateDoctorProfileError):
+            create_doctor(
+                db,
+                clinic_id=clinic.id,
+                payload=DoctorCreateRequest(
+                    clinic_membership_id=doc_m.id,
+                    specialty="Dermatology",
+                ),
+            )
+
+        assert seen_ids == [doc_m.id, doc_m.id]
+
+
+def test_create_doctor_locks_active_clinic_and_availability_rejects_excessive_periods(
+    client: TestClient,
+    db_session_factory,
+) -> None:
+    from app.services.clinic_membership_service import InactiveClinicError
+
+    owner = _create_user(db_session_factory, email="doclock-owner@clinic.example")
+    doc_user = _create_user(db_session_factory, email="doclock-doc@clinic.example")
+    clinic = _create_clinic(db_session_factory, name="Doc Lock", slug="doc-lock")
+    _create_membership(
+        db_session_factory, user_id=owner.id, clinic_id=clinic.id, role=ClinicRole.OWNER
+    )
+    doc_m = _create_membership(
+        db_session_factory, user_id=doc_user.id, clinic_id=clinic.id, role=ClinicRole.DOCTOR
+    )
+
+    created = client.post(
+        f"/api/v1/clinics/{clinic.id}/doctors",
+        headers=_auth_header(owner),
+        json={"clinic_membership_id": doc_m.id, "specialty": "General"},
+    )
+    assert created.status_code == 201
+    doc_id = created.json()["id"]
+
+    # Availability batch > 100 periods is rejected cleanly with 422.
+    too_many = client.put(
+        f"/api/v1/clinics/{clinic.id}/doctors/{doc_id}/availability",
+        headers=_auth_header(owner),
+        json={
+            "periods": [
+                {
+                    "day_of_week": i % 7,
+                    "start_time": "09:00:00",
+                    "end_time": "10:00:00",
+                    "is_active": False,
+                }
+                for i in range(101)
+            ]
+        },
+    )
+    assert too_many.status_code == 422
+
+    # Service-level create_doctor & deactivate_doctor reject inactive clinic cleanly.
+    with db_session_factory() as db:
+        c_row = db.get(Clinic, clinic.id)
+        assert c_row is not None
+        c_row.is_active = False
+        db.commit()
+
+    doc_user2 = _create_user(db_session_factory, email="doclock-doc2@clinic.example")
+    doc_m2 = _create_membership(
+        db_session_factory, user_id=doc_user2.id, clinic_id=clinic.id, role=ClinicRole.DOCTOR
+    )
+    with db_session_factory() as db:
+        with pytest.raises(InactiveClinicError):
+            create_doctor(
+                db,
+                clinic_id=clinic.id,
+                payload=DoctorCreateRequest(clinic_membership_id=doc_m2.id),
+            )
+        with pytest.raises(InactiveClinicError):
+            doctor_service.deactivate_doctor(db, clinic_id=clinic.id, doctor_id=doc_id)

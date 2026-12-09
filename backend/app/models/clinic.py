@@ -23,11 +23,32 @@ class Clinic(Base):
         default="Asia/Kolkata",
         server_default=text("'Asia/Kolkata'"),
     )
+    default_country_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
         default=True,
         server_default=text("1"),
+    )
+    webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    webhook_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    webhook_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("0"),
+    )
+    webhook_last_status_code: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    webhook_last_error: Mapped[str | None] = mapped_column(
+        String(500), nullable=True
+    )
+    webhook_last_attempted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    webhook_last_succeeded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

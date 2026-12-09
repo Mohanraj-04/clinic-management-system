@@ -68,6 +68,7 @@ def create_clinic_with_owner(
         phone=payload.phone,
         address=payload.address,
         timezone=payload.timezone,
+        default_country_code=payload.default_country_code,
     )
     db.add(clinic)
 
@@ -179,18 +180,53 @@ def update_clinic(
     raise RuntimeError("Unreachable clinic update retry exit.")
 
 
+def list_user_clinics(
+    db: Session,
+    *,
+    user_id: int,
+) -> list[ClinicMembership]:
+    """List active clinic memberships (with loaded clinic) for a given user."""
+    from sqlalchemy.orm import joinedload
+
+    stmt = (
+        select(ClinicMembership)
+        .join(Clinic, ClinicMembership.clinic_id == Clinic.id)
+        .options(joinedload(ClinicMembership.clinic))
+        .where(
+            ClinicMembership.user_id == user_id,
+            ClinicMembership.is_active.is_(True),
+            Clinic.is_active.is_(True),
+        )
+        .order_by(Clinic.id.asc())
+    )
+    return list(db.scalars(stmt).all())
+
+
 def deactivate_clinic(db: Session, *, clinic: Clinic) -> Clinic:
     """Soft-deactivate a clinic without removing historical records."""
-    locked_clinic = db.scalar(
-        select(Clinic).where(Clinic.id == clinic.id).with_for_update()
-    )
-    target = locked_clinic if locked_clinic is not None else clinic
-    target.is_active = False
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+    clinic_id = clinic.id
+    for attempt in range(1, _MAX_CLINIC_LOCK_RETRIES + 1):
+        try:
+            locked_clinic = db.scalar(
+                select(Clinic)
+                .where(Clinic.id == clinic_id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+            )
+            if locked_clinic is None or not locked_clinic.is_active:
+                raise InactiveClinicError()
 
-    db.refresh(target)
-    return target
+            locked_clinic.is_active = False
+            db.commit()
+            db.refresh(locked_clinic)
+            return locked_clinic
+        except OperationalError as exc:
+            db.rollback()
+            if is_mysql_deadlock_error(exc) and attempt < _MAX_CLINIC_LOCK_RETRIES:
+                continue
+            raise
+        except Exception:
+            db.rollback()
+            raise
+
+    raise RuntimeError("Unreachable clinic deactivation retry exit.")

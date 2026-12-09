@@ -26,7 +26,7 @@ def upgrade() -> None:
         sa.Column('user_id', sa.Integer(), nullable=False),
         sa.Column('clinic_id', sa.Integer(), nullable=False),
         sa.Column('role', sa.String(length=32), nullable=False),
-        sa.Column('is_active', sa.Boolean(), server_default=sa.text("1"), nullable=False),
+        sa.Column('is_active', sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.CheckConstraint(

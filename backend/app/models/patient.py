@@ -21,11 +21,17 @@ if TYPE_CHECKING:
 
 
 class Patient(Base):
-    """Represents a clinic-scoped patient record."""
+    """Represents a clinic-scoped patient record.
+
+    `shared_phone_authorized_*` columns record latest shared-phone authorization
+    provenance on creation/re-assignment (not a complete append-only audit history).
+    """
 
     __tablename__ = "patients"
     __table_args__ = (
         Index("ix_patients_clinic_id_is_active", "clinic_id", "is_active"),
+        Index("ix_patients_clinic_active_phone_e164", "clinic_id", "is_active", "phone_e164"),
+        Index("ix_patients_clinic_active_phone_digits", "clinic_id", "is_active", "phone_digits"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -37,7 +43,22 @@ class Patient(Base):
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    phone_e164: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    phone_digits: Mapped[str | None] = mapped_column(String(20), nullable=True)
     date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    shared_phone_authorized_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", name="fk_patients_shared_phone_user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    shared_phone_authorized_by_api_key_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("api_keys.id", name="fk_patients_shared_phone_api_key_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    shared_phone_authorized_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

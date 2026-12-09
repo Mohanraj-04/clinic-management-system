@@ -7,6 +7,18 @@ const WIDTHS = {
   lg: "max-w-2xl",
 };
 
+const FOCUSABLE_SELECTOR = [
+  'a[href]:not([tabindex="-1"])',
+  'button:not([disabled]):not([tabindex="-1"])',
+  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+let activeModalCount = 0;
+let savedBodyOverflow = "";
+
 export function Modal({
   open,
   onClose,
@@ -15,10 +27,13 @@ export function Modal({
   children,
   footer,
   size = "md",
+  role = "dialog",
+  ariaDescribedBy,
 }) {
   const titleId = useId();
   const descId = useId();
   const dialogRef = useRef(null);
+  const previousFocusRef = useRef(null);
   const onCloseRef = useRef(onClose);
 
   useEffect(() => {
@@ -27,8 +42,18 @@ export function Modal({
 
   useEffect(() => {
     if (!open) return undefined;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    if (activeModalCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    activeModalCount += 1;
+
     if (
       dialogRef.current &&
       !dialogRef.current.contains(document.activeElement)
@@ -37,18 +62,67 @@ export function Modal({
     }
 
     const handleKeyDown = (event) => {
+      const activeDialogs = document.querySelectorAll('[aria-modal="true"]');
+      const topDialog = activeDialogs[activeDialogs.length - 1];
+      if (!dialogRef.current || topDialog !== dialogRef.current) return;
+
       if (event.key === "Escape") {
+        event.stopPropagation();
         onCloseRef.current?.();
+        return;
+      }
+
+      if (event.key === "Tab") {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll(FOCUSABLE_SELECTOR)
+        ).filter(
+          (el) =>
+            el instanceof HTMLElement &&
+            el.offsetParent !== null &&
+            !el.hasAttribute("disabled")
+        );
+        if (focusables.length === 0) {
+          event.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey) {
+          if (
+            document.activeElement === first ||
+            document.activeElement === dialogRef.current
+          ) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      activeModalCount = Math.max(0, activeModalCount - 1);
+      if (activeModalCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
       window.removeEventListener("keydown", handleKeyDown);
+      if (
+        previousFocusRef.current &&
+        previousFocusRef.current.isConnected &&
+        activeModalCount === 0
+      ) {
+        previousFocusRef.current.focus();
+      }
     };
   }, [open]);
 
   if (!open) return null;
+
+  const describedByValue = ariaDescribedBy || (description ? descId : undefined);
 
   return (
     <div
@@ -62,10 +136,10 @@ export function Modal({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        role="dialog"
+        role={role}
         aria-modal="true"
         aria-labelledby={titleId}
-        aria-describedby={description ? descId : undefined}
+        aria-describedby={describedByValue}
         className={`w-full ${WIDTHS[size] || WIDTHS.md} bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden max-h-[90vh] flex flex-col focus:outline-none`}
       >
         <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-4">

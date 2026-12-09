@@ -9,6 +9,7 @@ import { fetchCurrentUser, loginUser, registerUser } from "../api/auth";
 import {
   clearStoredToken,
   getStoredToken,
+  getStoredTokenExpiry,
   setStoredToken,
   setUnauthorizedHandler,
 } from "../api/client";
@@ -30,6 +31,30 @@ export function AuthProvider({ children }) {
     setUnauthorizedHandler(handleUnauthorized);
     return () => setUnauthorizedHandler(null);
   }, [handleUnauthorized]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const expiresAt = getStoredTokenExpiry();
+    if (!expiresAt) return undefined;
+
+    const remainingMs = expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      handleUnauthorized();
+      return undefined;
+    }
+
+    // Clamp to max signed 32-bit timer delay (~24.8 days) so long tokens don't fire early.
+    const maxDelayMs = 2_147_483_647;
+    if (remainingMs > maxDelayMs) {
+      return undefined;
+    }
+
+    const timerId = window.setTimeout(() => {
+      handleUnauthorized();
+    }, remainingMs);
+
+    return () => window.clearTimeout(timerId);
+  }, [handleUnauthorized, user]);
 
   useEffect(() => {
     let active = true;

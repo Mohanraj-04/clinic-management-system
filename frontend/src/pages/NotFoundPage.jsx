@@ -10,7 +10,7 @@ export function NotFoundPage() {
         </p>
         <h1 className="text-lg font-semibold text-slate-900">Page not found</h1>
         <p className="text-sm text-slate-500">
-          The requested route does not exist inside this clinic workspace.
+          The requested page or route does not exist.
         </p>
         <div className="pt-2">
           <Link to="/">

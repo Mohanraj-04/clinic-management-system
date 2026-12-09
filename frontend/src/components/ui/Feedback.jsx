@@ -74,7 +74,7 @@ export function ToastContainer({ toasts, onDismiss }) {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-4 z-50 flex flex-col gap-2 max-w-sm sm:w-full pointer-events-none"
     >
       {toasts.map((toast) => (
         <div

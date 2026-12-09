@@ -126,16 +126,20 @@ def _lock_clinic_for_membership_write(db: Session, *, clinic_id: int) -> Clinic 
 
 
 _MYSQL_DEADLOCK_ERRNO = 1213
+_POSTGRES_DEADLOCK_SQLSTATE = "40P01"
 _MAX_MEMBERSHIP_LOCK_RETRIES = 3
 _T = TypeVar("_T")
 
 
 def is_mysql_deadlock_error(exc: OperationalError) -> bool:
-    """Return True for MySQL/InnoDB ER_LOCK_DEADLOCK (1213)."""
+    """Return True for MySQL/InnoDB ER_LOCK_DEADLOCK (1213) or PostgreSQL deadlock (40P01)."""
     orig = getattr(exc, "orig", None)
     args = getattr(orig, "args", ())
-    return (bool(args) and args[0] == _MYSQL_DEADLOCK_ERRNO) or (
-        getattr(orig, "errno", None) == _MYSQL_DEADLOCK_ERRNO
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return (
+        (bool(args) and args[0] == _MYSQL_DEADLOCK_ERRNO)
+        or (getattr(orig, "errno", None) == _MYSQL_DEADLOCK_ERRNO)
+        or (sqlstate == _POSTGRES_DEADLOCK_SQLSTATE)
     )
 
 

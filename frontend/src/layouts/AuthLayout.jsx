@@ -9,7 +9,7 @@ export function AuthLayout({ children, title, subtitle }) {
             <Building2 className="w-4 h-4" />
           </div>
           <span className="text-base font-semibold tracking-tight text-slate-900">
-            Vespera Clinic
+            Valoxis Clinic OS
           </span>
         </div>
 

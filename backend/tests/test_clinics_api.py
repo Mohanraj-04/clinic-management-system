@@ -987,3 +987,100 @@ def test_clinic_timezone_update_rollback_and_deadlock_retry(
                 )
             assert commit_attempts == expected_attempts
             assert rollback_count == expected_attempts
+
+
+def test_list_my_clinics_returns_only_active_user_clinics_with_role_and_membership_id(
+    client: TestClient,
+    db_session_factory,
+) -> None:
+    unauth = client.get("/api/v1/clinics")
+    assert unauth.status_code == 401
+
+    user_a = _create_user(db_session_factory, email="usera@clinic.example")
+    user_b = _create_user(db_session_factory, email="userb@clinic.example")
+
+    with db_session_factory() as db:
+        c1 = Clinic(name="Clinic One", slug="clinic-one", timezone="Asia/Kolkata", is_active=True)
+        c2 = Clinic(name="Clinic Two", slug="clinic-two", timezone="UTC", is_active=True)
+        c3 = Clinic(name="Clinic Three", slug="clinic-three", timezone="UTC", is_active=True)
+        c4 = Clinic(name="Clinic Four Inactive", slug="clinic-four", timezone="UTC", is_active=False)
+        c5 = Clinic(name="Clinic Five Other", slug="clinic-five", timezone="UTC", is_active=True)
+        db.add_all([c1, c2, c3, c4, c5])
+        db.flush()
+
+        m1 = ClinicMembership(user_id=user_a.id, clinic_id=c1.id, role=ClinicRole.OWNER, is_active=True)
+        m2 = ClinicMembership(user_id=user_a.id, clinic_id=c2.id, role=ClinicRole.RECEPTIONIST, is_active=True)
+        m3 = ClinicMembership(user_id=user_a.id, clinic_id=c3.id, role=ClinicRole.DOCTOR, is_active=False)
+        m4 = ClinicMembership(user_id=user_a.id, clinic_id=c4.id, role=ClinicRole.ADMIN, is_active=True)
+        m5 = ClinicMembership(user_id=user_b.id, clinic_id=c5.id, role=ClinicRole.OWNER, is_active=True)
+        db.add_all([m1, m2, m3, m4, m5])
+        db.commit()
+        c1_id, c2_id, m1_id, m2_id = c1.id, c2.id, m1.id, m2.id
+
+    res = client.get("/api/v1/clinics", headers=_auth_header(user_a))
+    assert res.status_code == 200
+    assert res.headers.get("x-content-type-options") == "nosniff"
+    assert res.headers.get("x-frame-options") == "DENY"
+    assert "cache-control" not in {k.lower() for k in res.headers.keys()}
+
+    items = res.json()
+    assert [item["id"] for item in items] == [c1_id, c2_id]
+    assert items[0]["role"] == "owner"
+    assert items[0]["membership_id"] == m1_id
+    assert items[1]["role"] == "receptionist"
+    assert items[1]["membership_id"] == m2_id
+
+
+def test_patch_clinic_clears_email_with_empty_string_and_deactivate_retries_deadlock(
+    client: TestClient,
+    db_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.clinic_membership_service import InactiveClinicError
+    from app.services.clinic_service import deactivate_clinic
+
+    owner = _create_user(db_session_factory, email="clear-owner@clinic.example")
+    clinic_res = client.post(
+        "/api/v1/clinics",
+        headers=_auth_header(owner),
+        json={
+            "name": "Clear Email Clinic",
+            "slug": "clear-email-clinic",
+            "email": "desk@clear.example",
+        },
+    )
+    assert clinic_res.status_code == 201
+    clinic_id = clinic_res.json()["id"]
+
+    cleared = client.patch(
+        f"/api/v1/clinics/{clinic_id}",
+        headers=_auth_header(owner),
+        json={"email": "   "},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["email"] is None
+
+    class _FakeDeadlock(Exception):
+        def __init__(self, errno: int) -> None:
+            self.args = (errno, "Deadlock")
+
+    with db_session_factory() as db:
+        clinic_obj = db.get(Clinic, clinic_id)
+        assert clinic_obj is not None
+        attempts = 0
+        real_commit = db.commit
+
+        def _commit_deadlock_once() -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OperationalError("UPDATE clinics", {}, _FakeDeadlock(1213))
+            real_commit()
+
+        monkeypatch.setattr(db, "commit", _commit_deadlock_once)
+        deact = deactivate_clinic(db, clinic=clinic_obj)
+        assert deact.is_active is False
+        assert attempts == 2
+
+        with pytest.raises(InactiveClinicError):
+            deactivate_clinic(db, clinic=clinic_obj)

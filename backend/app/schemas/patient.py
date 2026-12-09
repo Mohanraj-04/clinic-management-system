@@ -40,7 +40,7 @@ def _normalize_optional_phone(value: object) -> object:
 def _validate_phone_format(value: str) -> str:
     if not _PHONE_PATTERN.fullmatch(value):
         raise ValueError("Invalid phone number format.")
-    digit_count = sum(ch.isdigit() for ch in value)
+    digit_count = sum("0" <= ch <= "9" for ch in value)
     if digit_count < 7 or digit_count > 15:
         raise ValueError("Phone number must contain between 7 and 15 digits.")
     return value
@@ -83,6 +83,7 @@ class PatientCreateRequest(BaseModel):
     email: OptionalPatientEmail = None
     phone: OptionalPatientPhone = None
     date_of_birth: PatientDOB | None = None
+    allow_shared_phone_create: bool = False
 
 
 class PatientUpdateRequest(BaseModel):
@@ -94,6 +95,7 @@ class PatientUpdateRequest(BaseModel):
     email: OptionalPatientEmail = None
     phone: OptionalPatientPhone = None
     date_of_birth: PatientDOB | None = None
+    allow_shared_phone_create: bool = False
 
     @model_validator(mode="after")
     def _validate_patch_fields(self) -> "PatientUpdateRequest":
@@ -116,5 +118,17 @@ class PatientResponse(BaseModel):
     phone: str | None
     date_of_birth: date | None
     is_active: bool
+    shared_phone_authorized_by_user_id: int | None = None
+    shared_phone_authorized_by_api_key_id: int | None = None
+    shared_phone_authorized_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class PatientSearchResponse(BaseModel):
+    """Paginated clinic-scoped patient search response."""
+
+    items: list[PatientResponse]
+    total: int
+    limit: int
+    offset: int

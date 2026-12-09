@@ -146,3 +146,42 @@ def test_settings_defaults_and_database_url_with_special_password() -> None:
 
     rendered = url.render_as_string(hide_password=False)
     assert "p%40ss%3Aw0rd%2F%231%3F%25" in rendered
+
+
+def test_settings_supports_database_url_and_normalizes_mysql_driver() -> None:
+    cfg = Settings(
+        _env_file=None,
+        raw_database_url="mysql://railway_user:railway_pass@mysql.railway.internal:3306/railway",
+    )
+
+    assert cfg.has_database_config is True
+    url = cfg.database_url
+    assert url.drivername == "mysql+pymysql"
+    assert url.host == "mysql.railway.internal"
+    assert url.port == 3306
+    assert url.database == "railway"
+
+
+def test_production_settings_reject_unsafe_defaults() -> None:
+    valid_prod_kwargs = {
+        "_env_file": None,
+        "app_env": "production",
+        "app_debug": False,
+        "raw_database_url": "mysql://prod_user:prod_pass@mysql.railway.internal:3306/railway",
+        "jwt_secret_key": "a9f8c7d6e5b4a39281706f5e4d3c2b1a9f8c7d6e5b4",
+        "cors_allowed_origins": "https://valoxis-clinic.vercel.app",
+    }
+
+    assert Settings(**valid_prod_kwargs).is_production is True
+
+    with pytest.raises(ValueError, match="APP_DEBUG"):
+        Settings(**{**valid_prod_kwargs, "app_debug": True})
+
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(**{**valid_prod_kwargs, "jwt_secret_key": "replace-with-a-strong-random-32-plus-character-secret"})
+
+    with pytest.raises(ValueError, match="Database connection configuration"):
+        Settings(**{**valid_prod_kwargs, "raw_database_url": ""})
+
+    with pytest.raises(ValueError, match="wildcard"):
+        Settings(**{**valid_prod_kwargs, "cors_allowed_origins": "*"})

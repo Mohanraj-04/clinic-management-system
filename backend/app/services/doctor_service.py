@@ -6,7 +6,10 @@ from app.models.clinic_membership import ClinicMembership, ClinicRole
 from app.models.doctor import Doctor
 from app.models.user import User
 from app.schemas.doctor import DoctorCreateRequest, DoctorUpdateRequest
-from app.services.clinic_membership_service import lock_active_clinic_shared
+from app.services.clinic_membership_service import (
+    InactiveClinicError,
+    lock_active_clinic_shared,
+)
 
 
 class DoctorNotFoundError(Exception):
@@ -151,6 +154,8 @@ def get_usable_doctor(
         return validate_locked_doctor(db, doctor, require_usable=True)
 
     doctor = get_doctor(db, clinic_id=clinic_id, doctor_id=doctor_id)
+    if doctor.clinic is None or not doctor.clinic.is_active:
+        raise InactiveClinicError()
     _check_doctor_usability(doctor)
     return doctor
 
@@ -181,49 +186,59 @@ def create_doctor(
     payload: DoctorCreateRequest,
 ) -> Doctor:
     """Create a clinic doctor profile linked to an active doctor membership."""
-    membership = db.scalar(
-        select(ClinicMembership)
-        .options(joinedload(ClinicMembership.user))
-        .where(
-            ClinicMembership.id == payload.clinic_membership_id,
-            ClinicMembership.clinic_id == clinic_id,
-        )
-    )
-    if membership is None:
-        raise InvalidDoctorMembershipError("Clinic membership not found.")
-    if not membership.is_active:
-        raise InvalidDoctorMembershipError(
-            "Cannot create a doctor profile for an inactive clinic membership."
-        )
-    if membership.role != ClinicRole.DOCTOR:
-        raise InvalidDoctorMembershipError(
-            "Doctor profile requires a membership with the doctor role."
-        )
-    if membership.user is None or not membership.user.is_active:
-        raise InvalidDoctorMembershipError(
-            "Cannot create a doctor profile for an inactive user."
-        )
-
-    if _doctor_exists_for_membership(
-        db,
-        clinic_membership_id=membership.id,
-    ):
-        raise DuplicateDoctorProfileError()
-
-    doctor = Doctor(
-        clinic_id=clinic_id,
-        clinic_membership_id=membership.id,
-        specialty=payload.specialty,
-        consultation_duration_minutes=payload.consultation_duration_minutes,
-    )
-    db.add(doctor)
+    membership_id = payload.clinic_membership_id
     try:
+        lock_active_clinic_shared(db, clinic_id=clinic_id)
+        membership = db.scalar(
+            select(ClinicMembership)
+            .where(
+                ClinicMembership.id == membership_id,
+                ClinicMembership.clinic_id == clinic_id,
+            )
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        )
+        if membership is None:
+            raise InvalidDoctorMembershipError("Clinic membership not found.")
+        if not membership.is_active:
+            raise InvalidDoctorMembershipError(
+                "Cannot create a doctor profile for an inactive clinic membership."
+            )
+        if membership.role != ClinicRole.DOCTOR:
+            raise InvalidDoctorMembershipError(
+                "Doctor profile requires a membership with the doctor role."
+            )
+
+        user = db.scalar(
+            select(User)
+            .where(User.id == membership.user_id)
+            .execution_options(populate_existing=True)
+            .with_for_update(read=True)
+        )
+        if user is None or not user.is_active:
+            raise InvalidDoctorMembershipError(
+                "Cannot create a doctor profile for an inactive user."
+            )
+
+        if _doctor_exists_for_membership(
+            db,
+            clinic_membership_id=membership_id,
+        ):
+            raise DuplicateDoctorProfileError()
+
+        doctor = Doctor(
+            clinic_id=clinic_id,
+            clinic_membership_id=membership_id,
+            specialty=payload.specialty,
+            consultation_duration_minutes=payload.consultation_duration_minutes,
+        )
+        db.add(doctor)
         db.commit()
     except IntegrityError:
         db.rollback()
         if _doctor_exists_for_membership(
             db,
-            clinic_membership_id=membership.id,
+            clinic_membership_id=membership_id,
         ):
             raise DuplicateDoctorProfileError()
         raise
@@ -272,17 +287,8 @@ def deactivate_doctor(
 ) -> Doctor:
     """Soft-deactivate a clinic doctor profile."""
     try:
-        doctor = db.scalar(
-            select(Doctor)
-            .where(
-                Doctor.id == doctor_id,
-                Doctor.clinic_id == clinic_id,
-            )
-            .execution_options(populate_existing=True)
-            .with_for_update()
-        )
-        if doctor is None:
-            raise DoctorNotFoundError()
+        doctor = get_locked_doctor(db, clinic_id=clinic_id, doctor_id=doctor_id)
+        lock_active_clinic_shared(db, clinic_id=clinic_id)
         if not doctor.is_active:
             raise InactiveDoctorError("Doctor profile is already inactive.")
 

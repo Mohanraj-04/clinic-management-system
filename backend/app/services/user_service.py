@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -6,6 +8,12 @@ from app.core.security import hash_password, verify_password
 from app.models.user import User
 from app.schemas.auth import UserLoginRequest
 from app.schemas.user import UserRegisterRequest, normalize_email
+
+
+@lru_cache(maxsize=1)
+def _get_dummy_password_hash() -> str:
+    """Return a cached Argon2 hash used for constant-time missing-user checks."""
+    return hash_password("valoxis-timing-mitigation-dummy-secret")
 
 
 class DuplicateEmailError(Exception):
@@ -43,7 +51,11 @@ def authenticate_user(db: Session, payload: UserLoginRequest) -> User:
     """Verify user credentials and ensure the account is active."""
     email = normalize_email(str(payload.email))
     user = db.scalar(select(User).where(User.email == email))
-    if user is None or not verify_password(payload.password, user.hashed_password):
+    if user is None:
+        # Perform dummy Argon2 verification to reduce email-enumeration timing delta.
+        verify_password(payload.password, _get_dummy_password_hash())
+        raise InvalidCredentialsError()
+    if not verify_password(payload.password, user.hashed_password):
         raise InvalidCredentialsError()
     if not user.is_active:
         raise InactiveUserError()

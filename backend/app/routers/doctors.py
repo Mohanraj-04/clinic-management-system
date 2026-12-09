@@ -63,6 +63,7 @@ def create_doctor_endpoint(
             payload=payload,
         )
     except (
+        InactiveClinicError,
         InvalidDoctorMembershipError,
         DuplicateDoctorProfileError,
     ) as exc:
@@ -159,7 +160,7 @@ def deactivate_doctor_endpoint(
             clinic_id=membership.clinic_id,
             doctor_id=doctor_id,
         )
-    except (DoctorNotFoundError, InactiveDoctorError) as exc:
+    except (DoctorNotFoundError, InactiveClinicError, InactiveDoctorError) as exc:
         _raise_doctor_http_error(exc)
 
     return DoctorResponse.from_doctor(doctor)

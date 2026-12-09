@@ -401,7 +401,8 @@ def test_create_appointment_schedule_timeoff_overlap_and_cancel_slot_release(
     )
     assert booked.status_code == 201
     appt = booked.json()
-    assert appt["status"] == "scheduled"
+    assert appt["status"] == "booked"
+    assert appt["token_number"] == 1
     assert appt["reason"] == "Annual Checkup"
     assert appt["created_by_user_id"] == recep.id
 
@@ -574,11 +575,11 @@ def test_appointment_reschedule_status_transitions_filtering_and_permissions(
         client.post(
             f"/api/v1/clinics/{clinic_a.id}/appointments/{a1['id']}/status",
             headers=_auth_header(doc2_user),
-            json={"status": "confirmed"},
+            json={"status": "checked_in"},
         ).status_code
         == 403
     )
-    for next_status in ("confirmed", "checked_in", "completed"):
+    for next_status in ("checked_in", "in_consultation", "completed"):
         trans = client.post(
             f"/api/v1/clinics/{clinic_a.id}/appointments/{a1['id']}/status",
             headers=_auth_header(doc1_user),
@@ -607,7 +608,7 @@ def test_appointment_reschedule_status_transitions_filtering_and_permissions(
         client.post(
             f"/api/v1/clinics/{clinic_a.id}/appointments/{a1['id']}/status",
             headers=_auth_header(owner),
-            json={"status": "scheduled"},
+            json={"status": "booked"},
         ).status_code
         == 409
     )
@@ -619,7 +620,7 @@ def test_appointment_reschedule_status_transitions_filtering_and_permissions(
             "date": monday.isoformat(),
             "doctor_id": doc2.id,
             "patient_id": p2.id,
-            "status": "scheduled",
+            "status": "booked",
         },
         headers=_auth_header(owner),
     )
@@ -729,6 +730,7 @@ def _capture_mysql_locked_queries(db: Session) -> list[dict[str, object]]:
                 "doctor_availabilities",
                 "doctor_time_off",
                 "appointments",
+                "appointment_token_counters",
                 "doctors",
                 "patients",
                 "clinic_memberships",
@@ -799,6 +801,8 @@ def test_appointment_lock_ordering_and_mysql_locking_clauses(
             "doctor_availabilities",
             "doctor_time_off",
             "appointments",
+            "appointment_token_counters",
+            "appointment_token_counters",
         ]
         assert locked[0]["sql"].endswith("FOR UPDATE")
         assert locked[1]["sql"].endswith("LOCK IN SHARE MODE")
@@ -824,6 +828,7 @@ def test_appointment_lock_ordering_and_mysql_locking_clauses(
             "clinics",
             "clinic_memberships",
             "users",
+            "patients",
             "appointments",
             "doctor_availabilities",
             "doctor_time_off",
@@ -920,7 +925,7 @@ def test_appointment_lock_ordering_and_mysql_locking_clauses(
             actor_membership=owner_m,
             appointment_id=appt.id,
             payload=appointment_service.AppointmentStatusUpdateRequest(
-                status=AppointmentStatus.CONFIRMED
+                status=AppointmentStatus.CHECKED_IN
             ),
         )
         assert [entry["table"] for entry in locked] == [
@@ -1070,10 +1075,10 @@ def test_stale_doctor_discovery_revalidation_and_mysql_deadlock_retries(
             actor_membership=owner_m,
             appointment_id=appt.id,
             payload=appointment_service.AppointmentStatusUpdateRequest(
-                status=AppointmentStatus.CONFIRMED
+                status=AppointmentStatus.CHECKED_IN
             ),
         )
-        assert updated.status == AppointmentStatus.CONFIRMED.value
+        assert updated.status == AppointmentStatus.CHECKED_IN.value
         assert seen_doctors == [doc1.id, doc2.id]
         assert rollback_count == 1
 
@@ -1264,13 +1269,21 @@ def test_inactive_doctor_appointment_operations(
     assert reason_resp.status_code == 200
     assert reason_resp.json()["reason"] == "Doctor on sabbatical"
 
-    status_resp = client.post(
+    invalid_jump_resp = client.post(
         f"/api/v1/clinics/{clinic.id}/appointments/{a1_id}/status",
         headers=_auth_header(owner),
         json={"status": "completed"},
     )
-    assert status_resp.status_code == 200
-    assert status_resp.json()["status"] == "completed"
+    assert invalid_jump_resp.status_code == 409
+
+    for next_status in ("checked_in", "in_consultation", "completed"):
+        status_resp = client.post(
+            f"/api/v1/clinics/{clinic.id}/appointments/{a1_id}/status",
+            headers=_auth_header(owner),
+            json={"status": next_status},
+        )
+        assert status_resp.status_code == 200
+        assert status_resp.json()["status"] == next_status
 
     cancel_resp = client.post(
         f"/api/v1/clinics/{clinic.id}/appointments/{a2_id}/cancel",
@@ -1377,7 +1390,7 @@ def test_appointment_failure_rollback_paths(
             actor_membership=other_doc_m,
             appointment_id=appt.id,
             payload=appointment_service.AppointmentStatusUpdateRequest(
-                status=AppointmentStatus.CONFIRMED
+                status=AppointmentStatus.CHECKED_IN
             ),
         )
     )
@@ -1930,3 +1943,274 @@ def test_clinic_timezone_midnight_dst_and_local_date_filtering(
         ).status_code
         == 409
     )
+
+
+def test_list_appointments_supports_starts_after_and_desc_order_over_large_history(
+    client: TestClient,
+    db_session_factory,
+) -> None:
+    owner = _create_user(db_session_factory, email="hist-owner@clinic.example")
+    doc_user = _create_user(db_session_factory, email="hist-doc@clinic.example")
+    clinic = _create_clinic(db_session_factory, name="History Clinic", slug="history-clinic")
+    _create_membership(
+        db_session_factory, user_id=owner.id, clinic_id=clinic.id, role=ClinicRole.OWNER
+    )
+    doc = _create_doctor_with_schedule(
+        db_session_factory, user_id=doc_user.id, clinic_id=clinic.id
+    )
+    pat = _create_patient(db_session_factory, clinic_id=clinic.id, full_name="History Patient")
+
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    with db_session_factory() as db:
+        for i in range(25):
+            past_start = now - timedelta(days=30 - i, hours=2)
+            db.add(
+                Appointment(
+                    clinic_id=clinic.id,
+                    patient_id=pat.id,
+                    doctor_id=doc.id,
+                    starts_at=past_start,
+                    ends_at=past_start + timedelta(minutes=30),
+                    status=AppointmentStatus.COMPLETED,
+                    reason=f"Past #{i}",
+                    created_by_user_id=owner.id,
+                )
+            )
+        for j in range(4):
+            fut_start = now + timedelta(days=j + 1, hours=1)
+            db.add(
+                Appointment(
+                    clinic_id=clinic.id,
+                    patient_id=pat.id,
+                    doctor_id=doc.id,
+                    starts_at=fut_start,
+                    ends_at=fut_start + timedelta(minutes=30),
+                    status=AppointmentStatus.BOOKED,
+                    reason=f"Future #{j}",
+                    created_by_user_id=owner.id,
+                )
+            )
+        db.commit()
+
+    upcoming_res = client.get(
+        f"/api/v1/clinics/{clinic.id}/appointments",
+        headers=_auth_header(owner),
+        params={"starts_after": now.isoformat(), "order": "asc", "limit": 20},
+    )
+    assert upcoming_res.status_code == 200
+    upcoming_payload = upcoming_res.json()
+    assert upcoming_payload["total"] == 4
+    assert [item["reason"] for item in upcoming_payload["items"]] == [
+        "Future #0",
+        "Future #1",
+        "Future #2",
+        "Future #3",
+    ]
+
+    desc_res = client.get(
+        f"/api/v1/clinics/{clinic.id}/appointments",
+        headers=_auth_header(owner),
+        params={"order": "desc", "limit": 4},
+    )
+    assert desc_res.status_code == 200
+    desc_payload = desc_res.json()
+    assert desc_payload["total"] == 29
+    assert [item["reason"] for item in desc_payload["items"]] == [
+        "Future #3",
+        "Future #2",
+        "Future #1",
+        "Future #0",
+    ]
+
+
+def test_cross_clinic_isolation_blocks_access_across_entities(
+    client: TestClient,
+    db_session_factory,
+) -> None:
+    owner_a = _create_user(db_session_factory, email="iso-owner-a@clinic.example")
+    owner_b = _create_user(db_session_factory, email="iso-owner-b@clinic.example")
+    doc_a_user = _create_user(db_session_factory, email="iso-doc-a@clinic.example")
+    doc_b_user = _create_user(db_session_factory, email="iso-doc-b@clinic.example")
+
+    clinic_a = _create_clinic(db_session_factory, name="Clinic Alpha", slug="clinic-alpha")
+    clinic_b = _create_clinic(db_session_factory, name="Clinic Beta", slug="clinic-beta")
+    _create_membership(
+        db_session_factory, user_id=owner_a.id, clinic_id=clinic_a.id, role=ClinicRole.OWNER
+    )
+    _create_membership(
+        db_session_factory, user_id=owner_b.id, clinic_id=clinic_b.id, role=ClinicRole.OWNER
+    )
+
+    doc_a = _create_doctor_with_schedule(
+        db_session_factory, user_id=doc_a_user.id, clinic_id=clinic_a.id, day_of_week=0
+    )
+    doc_b = _create_doctor_with_schedule(
+        db_session_factory, user_id=doc_b_user.id, clinic_id=clinic_b.id, day_of_week=0
+    )
+    pat_a = _create_patient(db_session_factory, clinic_id=clinic_a.id, full_name="Patient Alpha")
+    pat_b = _create_patient(db_session_factory, clinic_id=clinic_b.id, full_name="Patient Beta")
+
+    future_mon = _future_weekday_date(0, weeks_ahead=2)
+    ist = ZoneInfo("Asia/Kolkata")
+    starts_at = datetime.combine(future_mon, time(10, 0), tzinfo=ist)
+    ends_at = starts_at + timedelta(minutes=30)
+
+    appt_a_res = client.post(
+        f"/api/v1/clinics/{clinic_a.id}/appointments",
+        headers=_auth_header(owner_a),
+        json={
+            "patient_id": pat_a.id,
+            "doctor_id": doc_a.id,
+            "starts_at": starts_at.isoformat(),
+            "ends_at": ends_at.isoformat(),
+        },
+    )
+    assert appt_a_res.status_code == 201
+    appt_a_id = appt_a_res.json()["id"]
+
+    # Cross-tenant route checks by non-member owner_b against Clinic A -> 403 Forbidden.
+    for method, url, body in (
+        ("GET", f"/api/v1/clinics/{clinic_a.id}", None),
+        ("GET", f"/api/v1/clinics/{clinic_a.id}/patients", None),
+        ("GET", f"/api/v1/clinics/{clinic_a.id}/doctors", None),
+        ("GET", f"/api/v1/clinics/{clinic_a.id}/doctors/{doc_a.id}/availability", None),
+        ("GET", f"/api/v1/clinics/{clinic_a.id}/doctors/{doc_a.id}/time-off", None),
+        ("GET", f"/api/v1/clinics/{clinic_a.id}/appointments", None),
+        ("GET", f"/api/v1/clinics/{clinic_a.id}/appointments/{appt_a_id}", None),
+        ("POST", f"/api/v1/clinics/{clinic_a.id}/appointments/{appt_a_id}/status", {"status": "checked_in"}),
+        ("PATCH", f"/api/v1/clinics/{clinic_a.id}/patients/{pat_a.id}", {"full_name": "Stolen"}),
+    ):
+        resp = client.request(method, url, headers=_auth_header(owner_b), json=body)
+        assert resp.status_code == 403
+
+    # Cannot link Clinic A patient or doctor when booking in Clinic B -> 404.
+    cross_pat = client.post(
+        f"/api/v1/clinics/{clinic_b.id}/appointments",
+        headers=_auth_header(owner_b),
+        json={
+            "patient_id": pat_a.id,
+            "doctor_id": doc_b.id,
+            "starts_at": starts_at.isoformat(),
+            "ends_at": ends_at.isoformat(),
+        },
+    )
+    assert cross_pat.status_code == 404
+
+    cross_doc = client.post(
+        f"/api/v1/clinics/{clinic_b.id}/appointments",
+        headers=_auth_header(owner_b),
+        json={
+            "patient_id": pat_b.id,
+            "doctor_id": doc_a.id,
+            "starts_at": starts_at.isoformat(),
+            "ends_at": ends_at.isoformat(),
+        },
+    )
+    assert cross_doc.status_code == 404
+
+
+def test_reschedule_inactive_patient_patient_double_booking_and_checked_in_no_show_rejected(
+    client: TestClient,
+    db_session_factory,
+) -> None:
+    owner = _create_user(db_session_factory, email="edge-owner@clinic.example")
+    doc1_user = _create_user(db_session_factory, email="edge-doc1@clinic.example")
+    doc2_user = _create_user(db_session_factory, email="edge-doc2@clinic.example")
+    clinic = _create_clinic(db_session_factory, name="Edge Clinic", slug="edge-clinic")
+    _create_membership(
+        db_session_factory, user_id=owner.id, clinic_id=clinic.id, role=ClinicRole.OWNER
+    )
+    doc1 = _create_doctor_with_schedule(
+        db_session_factory, user_id=doc1_user.id, clinic_id=clinic.id, day_of_week=0
+    )
+    doc2 = _create_doctor_with_schedule(
+        db_session_factory, user_id=doc2_user.id, clinic_id=clinic.id, day_of_week=0
+    )
+    pat1 = _create_patient(db_session_factory, clinic_id=clinic.id, full_name="Edge Patient 1")
+    pat2 = _create_patient(db_session_factory, clinic_id=clinic.id, full_name="Edge Patient 2")
+
+    future_mon = _future_weekday_date(0, weeks_ahead=3)
+    ist = ZoneInfo("Asia/Kolkata")
+    s1 = datetime.combine(future_mon, time(10, 0), tzinfo=ist)
+    e1 = s1 + timedelta(minutes=30)
+
+    # Naive starts_after query filter is rejected cleanly with 422.
+    naive_filter = client.get(
+        f"/api/v1/clinics/{clinic.id}/appointments",
+        headers=_auth_header(owner),
+        params={"starts_after": "2027-01-04T10:00:00"},
+    )
+    assert naive_filter.status_code == 422
+
+    booked = client.post(
+        f"/api/v1/clinics/{clinic.id}/appointments",
+        headers=_auth_header(owner),
+        json={
+            "patient_id": pat1.id,
+            "doctor_id": doc1.id,
+            "starts_at": s1.isoformat(),
+            "ends_at": e1.isoformat(),
+        },
+    )
+    assert booked.status_code == 201
+    appt1_id = booked.json()["id"]
+
+    # Same patient cannot be double-booked concurrently with Doctor 2.
+    double_book = client.post(
+        f"/api/v1/clinics/{clinic.id}/appointments",
+        headers=_auth_header(owner),
+        json={
+            "patient_id": pat1.id,
+            "doctor_id": doc2.id,
+            "starts_at": s1.isoformat(),
+            "ends_at": e1.isoformat(),
+        },
+    )
+    assert double_book.status_code == 409
+    assert "Patient already has an overlapping appointment" in double_book.json()["detail"]
+
+    # Checked-in appointment cannot transition to no_show.
+    assert (
+        client.post(
+            f"/api/v1/clinics/{clinic.id}/appointments/{appt1_id}/status",
+            headers=_auth_header(owner),
+            json={"status": "checked_in"},
+        ).status_code
+        == 200
+    )
+    bad_no_show = client.post(
+        f"/api/v1/clinics/{clinic.id}/appointments/{appt1_id}/status",
+        headers=_auth_header(owner),
+        json={"status": "no_show"},
+    )
+    assert bad_no_show.status_code == 409
+
+    # Book pat2 on slot 11:00-11:30, deactivate pat2, then attempt reschedule -> 409.
+    s2 = datetime.combine(future_mon, time(11, 0), tzinfo=ist)
+    e2 = s2 + timedelta(minutes=30)
+    appt2 = client.post(
+        f"/api/v1/clinics/{clinic.id}/appointments",
+        headers=_auth_header(owner),
+        json={
+            "patient_id": pat2.id,
+            "doctor_id": doc1.id,
+            "starts_at": s2.isoformat(),
+            "ends_at": e2.isoformat(),
+        },
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/clinics/{clinic.id}/patients/{pat2.id}/deactivate",
+            headers=_auth_header(owner),
+        ).status_code
+        == 200
+    )
+    resched_inactive = client.patch(
+        f"/api/v1/clinics/{clinic.id}/appointments/{appt2['id']}",
+        headers=_auth_header(owner),
+        json={
+            "starts_at": (s2 + timedelta(hours=1)).isoformat(),
+            "ends_at": (e2 + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert resched_inactive.status_code == 409

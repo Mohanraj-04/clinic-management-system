@@ -3,6 +3,7 @@ import {
   validateClinicSlug,
   validateDateOfBirthOptional,
   validateEmail,
+  validateIanaTimeZone,
   validatePhoneOptional,
 } from "../utils/validators";
 
@@ -30,6 +31,12 @@ describe("validators matching backend schemas", () => {
   it("rejects out-of-range dates of birth", () => {
     expect(validateDateOfBirthOptional("1899-12-31")).toMatch(/1900-01-01/);
     expect(validateDateOfBirthOptional("2999-01-01")).toMatch(/future/);
-    expect(validateDateOfBirthOptional("1990-05-12")).toBeNull();
+    expect(validateDateOfBirthOptional("1990-05-12", "Asia/Kolkata")).toBeNull();
+  });
+
+  it("validates IANA timezone strings", () => {
+    expect(validateIanaTimeZone("")).toMatch(/required/i);
+    expect(validateIanaTimeZone("Mars/Olympus")).toMatch(/valid IANA/i);
+    expect(validateIanaTimeZone("America/New_York")).toBeNull();
   });
 });

@@ -49,7 +49,7 @@ class DoctorAvailabilityPutRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    periods: list[DoctorAvailabilityPeriodInput]
+    periods: list[DoctorAvailabilityPeriodInput] = Field(..., max_length=100)
 
     @model_validator(mode="after")
     def _validate_no_overlaps(self) -> "DoctorAvailabilityPutRequest":

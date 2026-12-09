@@ -13,6 +13,7 @@ from app.schemas.clinic import (
     ClinicCreateRequest,
     ClinicResponse,
     ClinicUpdateRequest,
+    UserClinicResponse,
 )
 from app.services.clinic_membership_service import InactiveClinicError
 from app.services.clinic_service import (
@@ -20,10 +21,41 @@ from app.services.clinic_service import (
     DuplicateClinicSlugError,
     create_clinic_with_owner,
     deactivate_clinic,
+    list_user_clinics,
     update_clinic,
 )
 
 router = APIRouter(prefix="/clinics", tags=["Clinics"])
+
+
+@router.get(
+    "",
+    response_model=list[UserClinicResponse],
+    status_code=status.HTTP_200_OK,
+)
+def list_my_clinics(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[UserClinicResponse]:
+    """List active clinics where the authenticated user holds an active membership."""
+    memberships = list_user_clinics(db, user_id=current_user.id)
+    return [
+        UserClinicResponse(
+            id=membership.clinic.id,
+            name=membership.clinic.name,
+            slug=membership.clinic.slug,
+            email=membership.clinic.email,
+            phone=membership.clinic.phone,
+            address=membership.clinic.address,
+            timezone=membership.clinic.timezone,
+            is_active=membership.clinic.is_active,
+            created_at=membership.clinic.created_at,
+            updated_at=membership.clinic.updated_at,
+            membership_id=membership.id,
+            role=ClinicRole(membership.role),
+        )
+        for membership in memberships
+    ]
 
 
 @router.post(

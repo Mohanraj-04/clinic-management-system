@@ -56,4 +56,14 @@ describe("datetime clinic timezone helpers", () => {
     expect(addMinutesToTimeString("09:45", 30)).toBe("10:15");
     expect(addMinutesToTimeString("23:45", 30)).toBe("");
   });
+
+  it("rejects impossible calendar rollover dates distinctly from DST transitions", () => {
+    const invalidCal = zonedLocalToIsoWithOffset(
+      "2026-02-31",
+      "10:00",
+      "Asia/Kolkata"
+    );
+    expect(invalidCal.valid).toBe(false);
+    expect(invalidCal.error).toMatch(/Invalid calendar date/i);
+  });
 });

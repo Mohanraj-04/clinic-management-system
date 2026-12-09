@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   Building2,
@@ -12,6 +12,7 @@ import {
   Users,
   X,
   ArrowLeftRight,
+  ClipboardList,
 } from "lucide-react";
 import { RoleBadge } from "../components/ui/Badge";
 import { useAuth } from "../context/AuthContext";
@@ -19,6 +20,7 @@ import { useClinic } from "../context/ClinicContext";
 
 const NAV_ITEMS = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+  { to: "/queue", label: "OPD Queue", icon: ClipboardList },
   { to: "/appointments", label: "Appointments", icon: Calendar },
   { to: "/patients", label: "Patients", icon: Users },
   { to: "/doctors", label: "Doctors", icon: Stethoscope },
@@ -31,18 +33,85 @@ export function AppShell() {
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const mobileDrawerRef = useRef(null);
+  const mobileMenuTriggerRef = useRef(null);
+  const userMenuRef = useRef(null);
+  const userMenuTriggerRef = useRef(null);
 
   useEffect(() => {
-    if (!mobileMenuOpen && !userMenuOpen) return undefined;
+    if (!mobileMenuOpen) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeBtn = mobileDrawerRef.current?.querySelector("button");
+    if (closeBtn instanceof HTMLElement) {
+      closeBtn.focus();
+    }
+
     const onKeyDown = (event) => {
       if (event.key === "Escape") {
         setMobileMenuOpen(false);
+        mobileMenuTriggerRef.current?.focus();
+        return;
+      }
+      if (event.key === "Tab" && mobileDrawerRef.current) {
+        const focusables = Array.from(
+          mobileDrawerRef.current.querySelectorAll(
+            'a[href]:not([disabled]), button:not([disabled])'
+          )
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return undefined;
+    const items = Array.from(
+      userMenuRef.current?.querySelectorAll('[role="menuitem"]') || []
+    );
+    if (items[0] instanceof HTMLElement) {
+      items[0].focus();
+    }
+
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
         setUserMenuOpen(false);
+        userMenuTriggerRef.current?.focus();
+        return;
+      }
+      if (!items.length) return;
+      const activeIdx = items.indexOf(document.activeElement);
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        items[(activeIdx + 1) % items.length]?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        items[(activeIdx - 1 + items.length) % items.length]?.focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        items[0]?.focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        items[items.length - 1]?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileMenuOpen, userMenuOpen]);
+  }, [userMenuOpen]);
 
   const handleSwitchClinic = () => {
     setUserMenuOpen(false);
@@ -150,7 +219,10 @@ export function AppShell() {
             className="fixed inset-0 bg-slate-900/40"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[80vw] bg-white border-r border-slate-200 h-full">
+          <aside
+            ref={mobileDrawerRef}
+            className="relative z-10 w-64 max-w-[80vw] bg-white border-r border-slate-200 h-full"
+          >
             {sidebarContent}
           </aside>
         </div>
@@ -161,6 +233,7 @@ export function AppShell() {
         <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
+              ref={mobileMenuTriggerRef}
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               className="lg:hidden p-1.5 -ml-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md"
@@ -168,6 +241,14 @@ export function AppShell() {
             >
               <Menu className="w-5 h-5" />
             </button>
+            <div className="sm:hidden min-w-0">
+              <p className="text-xs font-semibold text-slate-800 truncate">
+                {clinic?.name || clinic?.slug}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {clinic?.timezone}
+              </p>
+            </div>
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500">
               <span className="font-medium text-slate-700">{clinic?.slug}</span>
               <span>·</span>
@@ -177,6 +258,7 @@ export function AppShell() {
 
           <div className="relative">
             <button
+              ref={userMenuTriggerRef}
               type="button"
               onClick={() => setUserMenuOpen((prev) => !prev)}
               aria-expanded={userMenuOpen}
@@ -202,6 +284,7 @@ export function AppShell() {
                   onClick={() => setUserMenuOpen(false)}
                 />
                 <div
+                  ref={userMenuRef}
                   role="menu"
                   aria-label="Account menu"
                   className="absolute right-0 mt-1.5 w-56 bg-white border border-slate-200 rounded-md shadow-md py-1 z-20"

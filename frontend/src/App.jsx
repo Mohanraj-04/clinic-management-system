@@ -11,6 +11,7 @@ import { DoctorsPage } from "./pages/DoctorsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { PatientsPage } from "./pages/PatientsPage";
+import { QueuePage } from "./pages/QueuePage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ClinicRoute, ProtectedRoute } from "./routes/RouteGuards";
@@ -31,6 +32,7 @@ export default function App() {
                 <Route element={<ClinicRoute />}>
                   <Route element={<AppShell />}>
                     <Route path="/" element={<DashboardPage />} />
+                    <Route path="/queue" element={<QueuePage />} />
                     <Route path="/appointments" element={<AppointmentsPage />} />
                     <Route path="/patients" element={<PatientsPage />} />
                     <Route path="/doctors" element={<DoctorsPage />} />

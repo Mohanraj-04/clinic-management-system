@@ -58,6 +58,7 @@ export function LoginPage() {
       await login({ email: email.trim(), password });
       navigate(fromPath, { replace: true });
     } catch (err) {
+      if (err?.fieldErrors) setFieldErrors(err.fieldErrors);
       setSubmitError(err?.message || "Unable to sign in.");
     } finally {
       setSubmitting(false);

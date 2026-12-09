@@ -1,10 +1,12 @@
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.schemas.user import normalize_email
 
 
 class UserLoginRequest(BaseModel):
     """Input payload for authenticating an existing user account."""
+
+    model_config = ConfigDict(extra="forbid")
 
     email: EmailStr = Field(..., max_length=255)
     password: str = Field(..., min_length=1, max_length=128)

@@ -181,7 +181,8 @@ def test_mvp_end_to_end_clinic_workflow_and_openapi_schema(client: TestClient) -
         headers=owner_headers,
     )
     assert get_appt.status_code == 200
-    assert get_appt.json()["status"] == "scheduled"
+    assert get_appt.json()["status"] == "booked"
+    assert get_appt.json()["token_number"] == 1
 
     # 10. Cancel appointment.
     cancel_appt = client.post(
@@ -216,9 +217,27 @@ def test_mvp_end_to_end_clinic_workflow_and_openapi_schema(client: TestClient) -
         "/api/v1/clinics/{clinic_id}/doctors/{doctor_id}/availability",
         "/api/v1/clinics/{clinic_id}/doctors/{doctor_id}/time-off",
         "/api/v1/clinics/{clinic_id}/doctors/{doctor_id}/time-off/{time_off_id}",
+        "/api/v1/clinics/{clinic_id}/integrations",
+        "/api/v1/clinics/{clinic_id}/api-keys",
+        "/api/v1/clinics/{clinic_id}/api-keys/{key_id}",
+        "/api/v1/clinics/{clinic_id}/api-keys/{key_id}/rotate",
+        "/api/v1/clinics/{clinic_id}/webhook",
+        "/api/v1/clinics/{clinic_id}/webhook/test",
+        "/api/v1/integrations/availability",
+        "/api/v1/integrations/patients/by-phone",
+        "/api/v1/integrations/patients",
+        "/api/v1/integrations/appointments",
+        "/api/v1/integrations/appointments/{appointment_id}",
+        "/api/v1/integrations/appointments/{appointment_id}/cancel",
         "/api/v1/clinics/{clinic_id}/appointments",
+        "/api/v1/clinics/{clinic_id}/appointments/queue/today",
+        "/api/v1/clinics/{clinic_id}/appointments/walk-in",
         "/api/v1/clinics/{clinic_id}/appointments/{appointment_id}",
         "/api/v1/clinics/{clinic_id}/appointments/{appointment_id}/cancel",
         "/api/v1/clinics/{clinic_id}/appointments/{appointment_id}/status",
+        "/api/v1/clinics/{clinic_id}/appointments/{appointment_id}/check-in",
+        "/api/v1/clinics/{clinic_id}/appointments/{appointment_id}/start-consultation",
+        "/api/v1/clinics/{clinic_id}/appointments/{appointment_id}/complete",
+        "/api/v1/clinics/{clinic_id}/appointments/{appointment_id}/collect-payment",
     }
     assert expected_paths.issubset(paths)

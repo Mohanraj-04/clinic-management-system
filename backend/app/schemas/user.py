@@ -11,6 +11,8 @@ def normalize_email(email: str) -> str:
 class UserRegisterRequest(BaseModel):
     """Input payload for registering a new user account."""
 
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr = Field(..., max_length=255)
     full_name: str = Field(..., min_length=1, max_length=255)
     password: str = Field(..., min_length=8, max_length=128)

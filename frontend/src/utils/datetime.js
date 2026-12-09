@@ -147,9 +147,23 @@ export function zonedLocalToIsoWithOffset(dateStr, timeStr, timeZone = "Asia/Kol
     Number.isNaN(month) ||
     Number.isNaN(day) ||
     Number.isNaN(hour) ||
-    Number.isNaN(minute)
+    Number.isNaN(minute) ||
+    Number.isNaN(second)
   ) {
     return { valid: false, error: "Invalid date or time values." };
+  }
+
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() + 1 !== month ||
+    calendarCheck.getUTCDate() !== day ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59
+  ) {
+    return { valid: false, error: "Invalid calendar date or time." };
   }
 
   const targetWallUtc = Date.UTC(year, month - 1, day, hour, minute, second);
@@ -232,40 +246,52 @@ export function formatZonedDate(isoStr, timeZone = "Asia/Kolkata") {
   if (!isoStr) return "—";
   const date = new Date(isoStr);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(date);
+  } catch {
+    return isoStr.slice(0, 10);
+  }
 }
 
 export function formatZonedTime(isoStr, timeZone = "Asia/Kolkata") {
   if (!isoStr) return "—";
   const date = new Date(isoStr);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).format(date);
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }).format(date);
+  } catch {
+    return isoStr.slice(11, 16);
+  }
 }
 
 export function formatZonedDateTime(isoStr, timeZone = "Asia/Kolkata") {
   if (!isoStr) return "—";
   const date = new Date(isoStr);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).format(date);
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }).format(date);
+  } catch {
+    return isoStr;
+  }
 }
 
 export function formatCalendarDate(dateStr) {

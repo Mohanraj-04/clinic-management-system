@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import * as appointmentApi from "../api/appointments";
@@ -8,10 +9,14 @@ import * as memberApi from "../api/members";
 import * as patientApi from "../api/patients";
 import * as scheduleApi from "../api/schedules";
 import { AppointmentFormModal } from "../components/appointments/AppointmentFormModal";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import { Modal } from "../components/ui/Modal";
 import { AuthProvider } from "../context/AuthContext";
 import { ClinicProvider } from "../context/ClinicContext";
 import { ToastProvider } from "../context/ToastContext";
+import { AppointmentsPage } from "../pages/AppointmentsPage";
 import { ClinicSelectPage } from "../pages/ClinicSelectPage";
+import { DashboardPage } from "../pages/DashboardPage";
 import { DoctorsPage } from "../pages/DoctorsPage";
 import { LoginPage } from "../pages/LoginPage";
 import { PatientsPage } from "../pages/PatientsPage";
@@ -41,6 +46,7 @@ describe("Authentication and clinic workspace routing", () => {
   beforeEach(() => {
     window.localStorage.clear();
     vi.restoreAllMocks();
+    vi.spyOn(clinicApi, "listUserClinics").mockResolvedValue([]);
   });
 
   it("redirects unauthenticated users to /login and validates login input", async () => {
@@ -82,7 +88,7 @@ describe("Authentication and clinic workspace routing", () => {
   });
 
   it("creates a clinic from ClinicSelectPage and loads clinic context", async () => {
-    window.localStorage.setItem("vespera_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
     vi.spyOn(authApi, "fetchCurrentUser").mockResolvedValue({
       id: 10,
       email: "owner@clinic.org",
@@ -138,9 +144,9 @@ describe("Authentication and clinic workspace routing", () => {
   });
 
   it("renders PatientsPage, filters rows, and validates patient creation", async () => {
-    window.localStorage.setItem("vespera_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
     window.localStorage.setItem(
-      "vespera_clinic_workspaces_v1",
+      "valoxis_clinic_workspaces_v1",
       JSON.stringify({
         10: { activeClinicId: 7, clinics: [] },
       })
@@ -173,19 +179,24 @@ describe("Authentication and clinic workspace routing", () => {
         },
       },
     ]);
-    vi.spyOn(patientApi, "listPatients").mockResolvedValue([
-      {
-        id: 1,
-        clinic_id: 7,
-        full_name: "Alex Rivera",
-        email: "alex@example.com",
-        phone: "+91 98765 43210",
-        date_of_birth: "1992-04-10",
-        is_active: true,
-        created_at: "2026-01-01T10:00:00Z",
-        updated_at: "2026-01-01T10:00:00Z",
-      },
-    ]);
+    vi.spyOn(patientApi, "searchPatients").mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          clinic_id: 7,
+          full_name: "Alex Rivera",
+          email: "alex@example.com",
+          phone: "+91 98765 43210",
+          date_of_birth: "1992-04-10",
+          is_active: true,
+          created_at: "2026-01-01T10:00:00Z",
+          updated_at: "2026-01-01T10:00:00Z",
+        },
+      ],
+      total: 1,
+      limit: 25,
+      offset: 0,
+    });
 
     render(
       <MemoryRouter initialEntries={["/patients"]}>
@@ -208,9 +219,9 @@ describe("Authentication and clinic workspace routing", () => {
   });
 
   it("submits AppointmentFormModal using clinic timezone offset and displays backend conflict errors", async () => {
-    window.localStorage.setItem("vespera_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
     window.localStorage.setItem(
-      "vespera_clinic_workspaces_v1",
+      "valoxis_clinic_workspaces_v1",
       JSON.stringify({
         10: { activeClinicId: 7, clinics: [] },
       })
@@ -297,9 +308,9 @@ describe("Authentication and clinic workspace routing", () => {
   });
 
   it("edits only reason on AppointmentFormModal without sending past starts_at/ends_at", async () => {
-    window.localStorage.setItem("vespera_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
     window.localStorage.setItem(
-      "vespera_clinic_workspaces_v1",
+      "valoxis_clinic_workspaces_v1",
       JSON.stringify({
         10: { activeClinicId: 7, clinics: [] },
       })
@@ -443,9 +454,9 @@ describe("Authentication and clinic workspace routing", () => {
   });
 
   it("preserves active clinic route on reload without premature /clinics/select redirect", async () => {
-    window.localStorage.setItem("vespera_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
     window.localStorage.setItem(
-      "vespera_clinic_workspaces_v1",
+      "valoxis_clinic_workspaces_v1",
       JSON.stringify({
         10: { activeClinicId: 7, clinics: [] },
       })
@@ -504,9 +515,9 @@ describe("Authentication and clinic workspace routing", () => {
   });
 
   it("retains input focus across multi-character typing in Patients, Doctors, and Appointments modals", async () => {
-    window.localStorage.setItem("vespera_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
     window.localStorage.setItem(
-      "vespera_clinic_workspaces_v1",
+      "valoxis_clinic_workspaces_v1",
       JSON.stringify({
         10: { activeClinicId: 7, clinics: [] },
       })
@@ -552,7 +563,12 @@ describe("Authentication and clinic workspace routing", () => {
         },
       },
     ]);
-    vi.spyOn(patientApi, "listPatients").mockResolvedValue([]);
+    vi.spyOn(patientApi, "searchPatients").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 25,
+      offset: 0,
+    });
     vi.spyOn(doctorApi, "listDoctors").mockResolvedValue([]);
     vi.spyOn(scheduleApi, "getDoctorAvailability").mockResolvedValue([]);
     vi.spyOn(scheduleApi, "getDoctorTimeOff").mockResolvedValue([]);
@@ -640,5 +656,355 @@ describe("Authentication and clinic workspace routing", () => {
     );
     const reasonInput = await screen.findByLabelText(/Visit reason/i);
     typeAndAssertFocus(reasonInput, "Follow-up checkup");
+  });
+
+  it("does not open booking modal via ?new=1 for non-booking doctor role", async () => {
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem(
+      "valoxis_clinic_workspaces_v1",
+      JSON.stringify({
+        11: { activeClinicId: 7, clinics: [] },
+      })
+    );
+    vi.spyOn(authApi, "fetchCurrentUser").mockResolvedValue({
+      id: 11,
+      email: "doc@clinic.org",
+      full_name: "Dr. Maya Patel",
+      is_active: true,
+    });
+    vi.spyOn(clinicApi, "getClinic").mockResolvedValue({
+      id: 7,
+      name: "Sunrise Clinic",
+      slug: "sunrise-clinic",
+      timezone: "Asia/Kolkata",
+      is_active: true,
+    });
+    vi.spyOn(memberApi, "listClinicMembers").mockResolvedValue([
+      {
+        id: 101,
+        clinic_id: 7,
+        user_id: 11,
+        role: "doctor",
+        is_active: true,
+        user: {
+          id: 11,
+          email: "doc@clinic.org",
+          full_name: "Dr. Maya Patel",
+          is_active: true,
+        },
+      },
+    ]);
+    vi.spyOn(patientApi, "searchPatients").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 25,
+      offset: 0,
+    });
+    vi.spyOn(doctorApi, "listDoctors").mockResolvedValue([]);
+    vi.spyOn(appointmentApi, "listAppointments").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 20,
+      offset: 0,
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/appointments?new=1"]}>
+        <ToastProvider>
+          <AuthProvider>
+            <ClinicProvider>
+              <Routes>
+                <Route path="/appointments" element={<AppointmentsPage />} />
+              </Routes>
+            </ClinicProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    expect(
+      await screen.findByText(/No appointments match this view/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("loads user clinics from backend API on ClinicSelectPage and opens workspace", async () => {
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
+    vi.spyOn(authApi, "fetchCurrentUser").mockResolvedValue({
+      id: 21,
+      email: "admin@clinic.org",
+      full_name: "Admin User",
+      is_active: true,
+    });
+    vi.spyOn(clinicApi, "listUserClinics").mockResolvedValue([
+      {
+        id: 14,
+        name: "Northside Medical",
+        slug: "northside-medical",
+        timezone: "Asia/Kolkata",
+        is_active: true,
+        membership_id: 99,
+        role: "admin",
+      },
+    ]);
+    vi.spyOn(clinicApi, "getClinic").mockResolvedValue({
+      id: 14,
+      name: "Northside Medical",
+      slug: "northside-medical",
+      timezone: "Asia/Kolkata",
+      is_active: true,
+    });
+    vi.spyOn(memberApi, "listClinicMembers").mockResolvedValue([
+      {
+        id: 99,
+        clinic_id: 14,
+        user_id: 21,
+        role: "admin",
+        is_active: true,
+        user: {
+          id: 21,
+          email: "admin@clinic.org",
+          full_name: "Admin User",
+          is_active: true,
+        },
+      },
+    ]);
+
+    renderAppWithRoute(["/clinics/select"]);
+
+    expect(await screen.findByText("Northside Medical")).toBeInTheDocument();
+    expect(screen.getByText(/ID #14 · northside-medical/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open$/i }));
+    expect(await screen.findByText("Workspace Home")).toBeInTheDocument();
+  });
+
+  it("queries starts_after and desc order on DashboardPage so large histories never hide upcoming visits", async () => {
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem(
+      "valoxis_clinic_workspaces_v1",
+      JSON.stringify({
+        31: { activeClinicId: 9, clinics: [] },
+      })
+    );
+    vi.spyOn(authApi, "fetchCurrentUser").mockResolvedValue({
+      id: 31,
+      email: "owner@clinic.org",
+      full_name: "Owner",
+      is_active: true,
+    });
+    vi.spyOn(clinicApi, "listUserClinics").mockResolvedValue([]);
+    vi.spyOn(clinicApi, "getClinic").mockResolvedValue({
+      id: 9,
+      name: "Valoxis Main",
+      slug: "valoxis-main",
+      timezone: "Asia/Kolkata",
+      is_active: true,
+    });
+    vi.spyOn(memberApi, "listClinicMembers").mockResolvedValue([
+      {
+        id: 301,
+        clinic_id: 9,
+        user_id: 31,
+        role: "owner",
+        is_active: true,
+        user: {
+          id: 31,
+          email: "owner@clinic.org",
+          full_name: "Owner",
+          is_active: true,
+        },
+      },
+    ]);
+    vi.spyOn(patientApi, "searchPatients").mockResolvedValue({
+      items: [{ id: 501, full_name: "Aarav Rao" }],
+      total: 1,
+      limit: 25,
+      offset: 0,
+    });
+    vi.spyOn(doctorApi, "listDoctors").mockResolvedValue([
+      { id: 601, user: { full_name: "Dr. Kabir Verma" } },
+    ]);
+
+    const futureStart = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const listApptsSpy = vi
+      .spyOn(appointmentApi, "listAppointments")
+      .mockImplementation(async (_clinicId, params = {}) => {
+        if (params.starts_after) {
+          return {
+            items: [
+              {
+                id: 9001,
+                patient_id: 501,
+                patient_name: "Aarav Rao",
+                doctor_id: 601,
+                doctor_name: "Dr. Kabir Verma",
+                starts_at: futureStart,
+                status: "booked",
+              },
+            ],
+            total: 1,
+            limit: 20,
+            offset: 0,
+          };
+        }
+        return {
+          items: [],
+          total: params.order === "desc" ? 250 : 0,
+          limit: params.limit || 20,
+          offset: 0,
+        };
+      });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <ToastProvider>
+          <AuthProvider>
+            <ClinicProvider>
+              <Routes>
+                <Route path="/" element={<DashboardPage />} />
+              </Routes>
+            </ClinicProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText("Aarav Rao")).toBeInTheDocument();
+    expect(screen.getByText("250")).toBeInTheDocument();
+    expect(
+      listApptsSpy.mock.calls.some(
+        ([, params]) => params?.starts_after && params?.order === "asc"
+      )
+    ).toBe(true);
+    expect(
+      listApptsSpy.mock.calls.some(([, params]) => params?.order === "desc")
+    ).toBe(true);
+  });
+
+  it("automatically signs out idle authenticated sessions when JWT expiry is reached", async () => {
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
+    window.localStorage.setItem(
+      "valoxis_clinic_token_expires_at",
+      String(Date.now() + 60)
+    );
+    vi.spyOn(authApi, "fetchCurrentUser").mockResolvedValue({
+      id: 41,
+      email: "idle@clinic.org",
+      full_name: "Idle User",
+      is_active: true,
+    });
+    vi.spyOn(clinicApi, "listUserClinics").mockResolvedValue([]);
+
+    renderAppWithRoute(["/clinics/select"]);
+
+    expect(
+      await screen.findByText("Your session has expired. Please sign in again.")
+    ).toBeInTheDocument();
+  });
+
+  it("redirects back to saved location.state.from after opening a clinic", async () => {
+    window.localStorage.setItem("valoxis_clinic_access_token", "synthetic-jwt");
+    vi.spyOn(authApi, "fetchCurrentUser").mockResolvedValue({
+      id: 51,
+      email: "admin@clinic.org",
+      full_name: "Admin Redirect",
+      is_active: true,
+    });
+    vi.spyOn(clinicApi, "listUserClinics").mockResolvedValue([
+      {
+        id: 22,
+        name: "Harborview Clinic",
+        slug: "harborview-clinic",
+        timezone: "America/New_York",
+        is_active: true,
+        membership_id: 201,
+        role: "admin",
+      },
+    ]);
+    vi.spyOn(clinicApi, "getClinic").mockResolvedValue({
+      id: 22,
+      name: "Harborview Clinic",
+      slug: "harborview-clinic",
+      timezone: "America/New_York",
+      is_active: true,
+    });
+    vi.spyOn(memberApi, "listClinicMembers").mockResolvedValue([
+      {
+        id: 201,
+        clinic_id: 22,
+        user_id: 51,
+        role: "admin",
+        is_active: true,
+        user: {
+          id: 51,
+          email: "admin@clinic.org",
+          full_name: "Admin Redirect",
+          is_active: true,
+        },
+      },
+    ]);
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          { pathname: "/clinics/select", state: { from: { pathname: "/patients" } } },
+        ]}
+      >
+        <ToastProvider>
+          <AuthProvider>
+            <ClinicProvider>
+              <Routes>
+                <Route path="/clinics/select" element={<ClinicSelectPage />} />
+                <Route path="/patients" element={<div>Redirected Patients Route</div>} />
+                <Route path="/" element={<div>Workspace Home</div>} />
+              </Routes>
+            </ClinicProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText("Harborview Clinic")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Open$/i }));
+    expect(
+      await screen.findByText("Redirected Patients Route")
+    ).toBeInTheDocument();
+  });
+
+  it("closes only the topmost ConfirmDialog on Escape without closing the parent Modal", () => {
+    function NestedModalsHarness() {
+      const [parentOpen, setParentOpen] = useState(true);
+      const [confirmOpen, setConfirmOpen] = useState(true);
+      return (
+        <div>
+          <Modal
+            open={parentOpen}
+            onClose={() => setParentOpen(false)}
+            title="Parent Details"
+          >
+            <div>Parent Body</div>
+            <ConfirmDialog
+              open={confirmOpen}
+              onClose={() => setConfirmOpen(false)}
+              onConfirm={() => setConfirmOpen(false)}
+              title="Cancel appointment"
+              message="Are you sure?"
+            />
+          </Modal>
+        </div>
+      );
+    }
+
+    render(<NestedModalsHarness />);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

@@ -22,12 +22,33 @@ export function validatePhoneOptional(phone) {
   return null;
 }
 
-export function validateDateOfBirthOptional(dob) {
+export function validateDateOfBirthOptional(dob, timeZone) {
   if (!dob) return null;
   if (dob < "1900-01-01") return "Date of birth must be on or after 1900-01-01.";
-  const todayLocal = new Date().toISOString().slice(0, 10);
+  let todayLocal;
+  try {
+    todayLocal = new Intl.DateTimeFormat("en-CA", {
+      ...(timeZone ? { timeZone } : {}),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    todayLocal = new Date().toISOString().slice(0, 10);
+  }
   if (dob > todayLocal) return "Date of birth cannot be in the future.";
   return null;
+}
+
+export function validateIanaTimeZone(tz) {
+  const trimmed = (tz || "").trim();
+  if (!trimmed) return "IANA timezone is required.";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).format(new Date());
+    return null;
+  } catch {
+    return "Enter a valid IANA timezone identifier (e.g. Asia/Kolkata).";
+  }
 }
 
 export function validateClinicSlug(slug) {

@@ -5,11 +5,11 @@ import {
   useEffect,
   useState,
 } from "react";
-import { createClinic, getClinic } from "../api/clinics";
+import { createClinic, getClinic, listUserClinics } from "../api/clinics";
 import { listClinicMembers } from "../api/members";
 import { useAuth } from "./AuthContext";
 
-const WORKSPACES_STORAGE_KEY = "vespera_clinic_workspaces_v1";
+const WORKSPACES_STORAGE_KEY = "valoxis_clinic_workspaces_v1";
 
 const ClinicContext = createContext(null);
 
@@ -54,9 +54,38 @@ export function ClinicProvider({ children }) {
   const { user, isAuthenticated } = useAuth();
   const [clinic, setClinic] = useState(null);
   const [membership, setMembership] = useState(null);
+  const [availableClinics, setAvailableClinics] = useState([]);
+  const [isLoadingAvailableClinics, setIsLoadingAvailableClinics] =
+    useState(false);
+  const [availableClinicsError, setAvailableClinicsError] = useState(null);
   const [rememberedClinics, setRememberedClinics] = useState([]);
   const [isLoadingClinic, setIsLoadingClinic] = useState(false);
   const [clinicError, setClinicError] = useState(null);
+
+  const refreshAvailableClinics = useCallback(async () => {
+    if (!isAuthenticated || !user) {
+      setAvailableClinics([]);
+      setAvailableClinicsError(null);
+      setIsLoadingAvailableClinics(false);
+      return [];
+    }
+    setIsLoadingAvailableClinics(true);
+    setAvailableClinicsError(null);
+    try {
+      const items = await listUserClinics();
+      const safeItems = Array.isArray(items) ? items : [];
+      setAvailableClinics(safeItems);
+      return safeItems;
+    } catch (err) {
+      setAvailableClinics([]);
+      setAvailableClinicsError(
+        err?.message || "Unable to load your clinic memberships."
+      );
+      return [];
+    } finally {
+      setIsLoadingAvailableClinics(false);
+    }
+  }, [isAuthenticated, user]);
 
   const upsertRememberedClinic = useCallback(
     (userId, clinicObj, userMembership) => {
@@ -102,13 +131,15 @@ export function ClinicProvider({ children }) {
         setClinic(null);
         setMembership(null);
         const existing = readUserWorkspaces(targetUser.id);
+        const shouldForget = err?.status === 403 || err?.status === 404;
+        const nextClinics = shouldForget
+          ? existing.clinics.filter((c) => c.id !== Number(clinicId))
+          : existing.clinics;
         saveUserWorkspaces(targetUser.id, {
           activeClinicId: null,
-          clinics: existing.clinics.filter((c) => c.id !== Number(clinicId)),
+          clinics: nextClinics,
         });
-        setRememberedClinics(
-          existing.clinics.filter((c) => c.id !== Number(clinicId))
-        );
+        setRememberedClinics(nextClinics);
         setClinicError(
           err?.message || "Unable to access this clinic workspace."
         );
@@ -124,6 +155,9 @@ export function ClinicProvider({ children }) {
     if (!isAuthenticated || !user) {
       setClinic(null);
       setMembership(null);
+      setAvailableClinics([]);
+      setAvailableClinicsError(null);
+      setIsLoadingAvailableClinics(false);
       setRememberedClinics([]);
       setClinicError(null);
       setIsLoadingClinic(false);
@@ -132,6 +166,7 @@ export function ClinicProvider({ children }) {
 
     const stored = readUserWorkspaces(user.id);
     setRememberedClinics(stored.clinics);
+    refreshAvailableClinics();
 
     if (stored.activeClinicId) {
       loadClinicById(stored.activeClinicId, user).catch(() => {
@@ -141,16 +176,17 @@ export function ClinicProvider({ children }) {
       setClinic(null);
       setMembership(null);
     }
-  }, [isAuthenticated, user, loadClinicById]);
+  }, [isAuthenticated, user, loadClinicById, refreshAvailableClinics]);
 
   const createAndSelectClinic = useCallback(
     async (payload) => {
       if (!user) throw new Error("Authentication required.");
       const created = await createClinic(payload);
       await loadClinicById(created.id, user);
+      refreshAvailableClinics();
       return created;
     },
-    [loadClinicById, user]
+    [loadClinicById, refreshAvailableClinics, user]
   );
 
   const refreshClinic = useCallback(async () => {
@@ -207,6 +243,10 @@ export function ClinicProvider({ children }) {
         clinicTimezone: clinic?.timezone || "Asia/Kolkata",
         membership,
         role: membership?.role || null,
+        availableClinics,
+        isLoadingAvailableClinics,
+        availableClinicsError,
+        refreshAvailableClinics,
         rememberedClinics,
         isLoadingClinic: isLoadingClinic || hasPendingSavedClinic,
         clinicError,

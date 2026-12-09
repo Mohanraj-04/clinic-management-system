@@ -14,6 +14,7 @@ import {
   listClinicMembers,
   updateClinicMemberRole,
 } from "../api/members";
+import { IntegrationsSection } from "../components/settings/IntegrationsSection";
 import { RoleBadge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
@@ -32,6 +33,7 @@ import { CLINIC_ROLES, isOwner, isOwnerOrAdmin } from "../utils/permissions";
 import {
   validateClinicSlug,
   validateEmail,
+  validateIanaTimeZone,
   validatePhoneOptional,
 } from "../utils/validators";
 
@@ -122,7 +124,8 @@ export function SettingsPage() {
     if (!name.trim()) errors.name = "Clinic name is required.";
     const slugErr = validateClinicSlug(slug);
     if (slugErr) errors.slug = slugErr;
-    if (!timezone.trim()) errors.timezone = "Timezone is required.";
+    const tzErr = validateIanaTimeZone(timezone);
+    if (tzErr) errors.timezone = tzErr;
     if (email.trim()) {
       const emailErr = validateEmail(email);
       if (emailErr) errors.email = emailErr;
@@ -355,7 +358,15 @@ export function SettingsPage() {
               description="Active members with access to this clinic workspace."
               action={
                 canManage ? (
-                  <Button size="sm" onClick={() => setAddModalOpen(true)}>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setMemberEmail("");
+                      setMemberRole(CLINIC_ROLES.RECEPTIONIST);
+                      setAddMemberError(null);
+                      setAddModalOpen(true);
+                    }}
+                  >
                     <UserPlus className="w-3.5 h-3.5" />
                     Add member
                   </Button>
@@ -415,7 +426,11 @@ export function SettingsPage() {
                                 <select
                                   aria-label={`Role for ${item.user.full_name}`}
                                   value={item.role}
-                                  disabled={updatingRoleId === item.id}
+                                  disabled={
+                                    updatingRoleId === item.id ||
+                                    (deactivatingMember &&
+                                      deactivateTarget?.id === item.id)
+                                  }
                                   onChange={(e) =>
                                     handleRoleChange(item, e.target.value)
                                   }
@@ -445,6 +460,7 @@ export function SettingsPage() {
                                 <Button
                                   variant="ghost"
                                   size="xs"
+                                  disabled={updatingRoleId === item.id}
                                   className="text-rose-700 hover:text-rose-800 hover:bg-rose-50"
                                   onClick={() => {
                                     setDeactivateMemberError(null);
@@ -475,6 +491,8 @@ export function SettingsPage() {
               </p>
             </div>
           </Card>
+
+          {canManage ? <IntegrationsSection /> : null}
 
           {userIsOwner ? (
             <Card className="border-rose-200">

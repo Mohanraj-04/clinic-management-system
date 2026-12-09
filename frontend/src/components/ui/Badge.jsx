@@ -20,9 +20,9 @@ export function Badge({ children, variant = "neutral", className = "" }) {
 }
 
 const APPOINTMENT_STATUS_CONFIG = {
-  scheduled: { label: "Scheduled", variant: "sky" },
-  confirmed: { label: "Confirmed", variant: "teal" },
+  booked: { label: "Booked", variant: "sky" },
   checked_in: { label: "Checked In", variant: "amber" },
+  in_consultation: { label: "In Consultation", variant: "teal" },
   completed: { label: "Completed", variant: "emerald" },
   cancelled: { label: "Cancelled", variant: "neutral" },
   no_show: { label: "No Show", variant: "rose" },
@@ -31,6 +31,41 @@ const APPOINTMENT_STATUS_CONFIG = {
 export function AppointmentStatusBadge({ status }) {
   const cfg = APPOINTMENT_STATUS_CONFIG[status] || {
     label: status || "Unknown",
+    variant: "neutral",
+  };
+  return <Badge variant={cfg.variant}>{cfg.label}</Badge>;
+}
+
+const PAYMENT_STATUS_CONFIG = {
+  unpaid: { label: "Unpaid", variant: "amber" },
+  paid: { label: "Paid", variant: "emerald" },
+  waived: { label: "Waived", variant: "neutral" },
+};
+
+export function PaymentStatusBadge({ status, mode }) {
+  const cfg = PAYMENT_STATUS_CONFIG[status] || {
+    label: status || "Unpaid",
+    variant: "neutral",
+  };
+  const modeLabel = mode && mode !== "none" ? ` · ${mode.toUpperCase()}` : "";
+  return (
+    <Badge variant={cfg.variant}>
+      {cfg.label}
+      {modeLabel}
+    </Badge>
+  );
+}
+
+const SOURCE_CONFIG = {
+  dashboard: { label: "Dashboard", variant: "neutral" },
+  walk_in: { label: "Walk-In", variant: "amber" },
+  whatsapp: { label: "WhatsApp", variant: "emerald" },
+  api: { label: "API", variant: "sky" },
+};
+
+export function SourceBadge({ source }) {
+  const cfg = SOURCE_CONFIG[source] || {
+    label: source || "Dashboard",
     variant: "neutral",
   };
   return <Badge variant={cfg.variant}>{cfg.label}</Badge>;

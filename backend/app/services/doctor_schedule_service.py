@@ -133,11 +133,22 @@ def replace_doctor_availability(
         ]
         db.add_all(entries)
         db.flush()
+        created_ids = [entry.id for entry in entries]
         db.commit()
-        for entry in entries:
-            db.refresh(entry)
-        entries.sort(key=lambda entry: (entry.day_of_week, entry.start_time, entry.id))
-        return entries
+        if not created_ids:
+            return []
+        refreshed = list(
+            db.scalars(
+                select(DoctorAvailability)
+                .where(DoctorAvailability.id.in_(created_ids))
+                .order_by(
+                    DoctorAvailability.day_of_week.asc(),
+                    DoctorAvailability.start_time.asc(),
+                    DoctorAvailability.id.asc(),
+                )
+            ).all()
+        )
+        return refreshed
 
     return _execute_schedule_write(db, _run)
 

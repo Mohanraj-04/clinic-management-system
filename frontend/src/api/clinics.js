@@ -1,5 +1,10 @@
 import { apiClient } from "./client";
 
+export async function listUserClinics() {
+  const response = await apiClient.get("/clinics");
+  return response.data;
+}
+
 export async function createClinic(payload) {
   const response = await apiClient.post("/clinics", payload);
   return response.data;

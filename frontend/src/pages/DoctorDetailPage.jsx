@@ -70,6 +70,7 @@ export function DoctorDetailPage() {
   const [error, setError] = useState(null);
 
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleDirty, setScheduleDirty] = useState(false);
   const [scheduleError, setScheduleError] = useState(null);
 
   // Add Time Off form
@@ -89,14 +90,16 @@ export function DoctorDetailPage() {
     setLoading(true);
     setError(null);
     try {
-      const [docData, availData, timeOffData, apptData] = await Promise.all([
-        getDoctor(clinicId, doctorId),
-        getDoctorAvailability(clinicId, doctorId),
-        getDoctorTimeOff(clinicId, doctorId),
-        listAppointments(clinicId, { doctor_id: Number(doctorId), limit: 25 }),
-      ]);
+      const [docData, availData, timeOffData, apptData] =
+        await Promise.all([
+          getDoctor(clinicId, doctorId),
+          getDoctorAvailability(clinicId, doctorId),
+          getDoctorTimeOff(clinicId, doctorId),
+          listAppointments(clinicId, { doctor_id: Number(doctorId), limit: 25 }),
+        ]);
       setDoctor(docData);
       setWeeklySchedule(buildWeeklyGridState(availData));
+      setScheduleDirty(false);
       setTimeOffList(timeOffData);
       setAppointments(apptData.items || []);
     } catch (err) {
@@ -115,6 +118,7 @@ export function DoctorDetailPage() {
     canEditDoctorSchedule(role, doctor.clinic_membership_id, membership?.id);
 
   const addBlock = (dayValue) => {
+    setScheduleDirty(true);
     setWeeklySchedule((prev) => {
       const next = new Map(prev);
       const current = next.get(dayValue) || [];
@@ -130,6 +134,7 @@ export function DoctorDetailPage() {
   };
 
   const updateBlock = (dayValue, index, field, value) => {
+    setScheduleDirty(true);
     setWeeklySchedule((prev) => {
       const next = new Map(prev);
       const current = [...(next.get(dayValue) || [])];
@@ -140,6 +145,7 @@ export function DoctorDetailPage() {
   };
 
   const removeBlock = (dayValue, index) => {
+    setScheduleDirty(true);
     setWeeklySchedule((prev) => {
       const next = new Map(prev);
       const current = (next.get(dayValue) || []).filter(
@@ -151,6 +157,7 @@ export function DoctorDetailPage() {
   };
 
   const copyMondayToWeekdays = () => {
+    setScheduleDirty(true);
     setWeeklySchedule((prev) => {
       const next = new Map(prev);
       const mondayBlocks = (prev.get(0) || []).map((b) => ({ ...b }));
@@ -213,6 +220,7 @@ export function DoctorDetailPage() {
     try {
       const saved = await putDoctorAvailability(clinicId, doctorId, periods);
       setWeeklySchedule(buildWeeklyGridState(saved));
+      setScheduleDirty(false);
       showToast("Weekly availability saved.");
     } catch (err) {
       setScheduleError(err?.message || "Unable to save weekly availability.");
@@ -328,7 +336,7 @@ export function DoctorDetailPage() {
                     title="Copy Monday blocks to Tuesday–Friday"
                   >
                     <Copy className="w-3 h-3" />
-                    Copy Mon to Mon–Fri
+                    Copy Mon to Tue–Fri
                   </Button>
                   <Button
                     size="xs"
@@ -336,7 +344,7 @@ export function DoctorDetailPage() {
                     onClick={handleSaveAvailability}
                   >
                     <Save className="w-3 h-3" />
-                    Save hours
+                    {scheduleDirty ? "Save changes *" : "Save hours"}
                   </Button>
                 </div>
               ) : null
@@ -541,6 +549,14 @@ export function DoctorDetailPage() {
             <CardHeader
               title="Doctor appointments"
               description="Recent & upcoming bookings assigned to this doctor."
+              action={
+                <Link
+                  to={`/appointments?doctor_id=${doctorId}`}
+                  className="text-xs font-medium text-teal-700 hover:text-teal-800"
+                >
+                  View all
+                </Link>
+              }
             />
             {appointments.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 flex flex-col items-center gap-1.5">
@@ -559,7 +575,7 @@ export function DoctorDetailPage() {
                         {formatZonedDateTime(appt.starts_at, clinicTimezone)}
                       </p>
                       <p className="text-slate-500 truncate">
-                        Patient #{appt.patient_id}
+                        {appt.patient_name || `Patient #${appt.patient_id}`}
                         {appt.reason ? ` · ${appt.reason}` : ""}
                       </p>
                     </div>

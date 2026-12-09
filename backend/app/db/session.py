@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
+    pool_recycle=1800,
+    pool_size=5,
+    max_overflow=10,
     connect_args={"connect_timeout": 5},
 )
 
@@ -33,7 +36,12 @@ def get_db() -> Generator[Session, None, None]:
 
 def check_db_connection() -> tuple[bool, str]:
     """Safely verify MySQL connectivity without exposing credentials."""
-    if not settings.db_user or not settings.db_name:
+    has_config = getattr(
+        settings,
+        "has_database_config",
+        bool(getattr(settings, "db_user", "") and getattr(settings, "db_name", "")),
+    )
+    if not has_config:
         logger.warning("Database connection check skipped: incomplete configuration.")
         return False, "Database configuration is incomplete."
 

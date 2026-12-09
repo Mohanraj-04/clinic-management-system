@@ -1,8 +1,8 @@
-# Clinic Management System
+# Valoxis Clinic OS
 
-Multi-tenant clinic appointment and front-desk management application built with **FastAPI**, **SQLAlchemy 2**, **MySQL**, and **Alembic** on the backend, and **React**, **Vite**, and **Tailwind CSS** on the frontend.
+Multi-tenant B2B clinic operations, OPD queue, appointment, Razorpay TEST MODE payments, and WhatsApp/n8n integration platform built with **FastAPI**, **SQLAlchemy 2**, **PostgreSQL / MySQL**, and **Alembic** on the backend, and **React**, **Vite**, and **Tailwind CSS** on the frontend.
 
-> **Status**: Full-stack implementation (demonstration / pre-production build — automated tests and live local integration checks passed, but not production-hardened or clinically validated). Review the security limitations and deployment checklist before public hosting.
+> **Status**: Portfolio / Pre-Production Demonstration Build — verified locally via isolated SQLite tests (full Alembic schema parity), frontend Vitest/ESLint/Vite checks, and Alembic SQLite migration roundtrips. Live PostgreSQL `psycopg` driver execution and two-transaction MySQL/PostgreSQL InnoDB row-lock concurrency benchmarks must be run explicitly against the provisioned target DB before production traffic. See [Limitations & Remaining Deployment Blockers](#security-limitations--remaining-deployment-blockers).
 
 ---
 
@@ -41,11 +41,13 @@ clinic-management-system/
 ## Implemented Features
 
 - **Authentication**: User registration (Argon2 password hashing via `pwdlib`), JWT HS256 login, and `/api/v1/auth/me`.
-- **Clinics & Multi-Tenant RBAC**: Clinic creation (atomic creator `owner` membership, configurable IANA `timezone` defaulting to `Asia/Kolkata`), retrieval, partial updates (timezone changes allowed only while no availability, time-off, or appointment records exist), and soft deactivation; clinic-scoped roles (`owner`, `admin`, `doctor`, `receptionist`).
+- **Clinics & Multi-Tenant RBAC**: User clinic discovery (`GET /api/v1/clinics`), clinic creation (atomic creator `owner` membership, configurable IANA `timezone` defaulting to `Asia/Kolkata`), retrieval, partial updates (timezone changes allowed only while no availability, time-off, or appointment records exist), and soft deactivation; clinic-scoped roles (`owner`, `admin`, `doctor`, `receptionist`).
 - **Membership Management**: List active members, add existing users by normalized email, update roles with last-owner and privilege-escalation safeguards, and deactivate memberships.
-- **Patient Management**: Clinic-scoped patient records (create, list, retrieve, update, soft deactivation) with strict cross-clinic isolation.
+- **Patient Identity, Phone Normalization & Indexed Search**: Clinic-scoped patient records (`POST`/`GET`/`PATCH`/`DELETE`), paginated indexed prefix search (`GET /api/v1/clinics/{clinic_id}/patients/search` escaping SQL LIKE `%`/`_`), and resumable phone backfill (`python -m app.backfill_patient_phones`). Shared household phones are never auto-merged or blocked blindly: explicit `allow_shared_phone_create=True` confirmation (`owner`/`admin`/`receptionist` only, persisted with actor provenance) creates separate family records safely under serialized per-(clinic, phone) advisory lock rows (`patient_phone_locks`) with sorted deadlocks-safe acquisition. Explicit `patient_id` bookings reject conflicting phone/name overrides instead of mutating records.
 - **Doctor Management & Availability**: Clinic-scoped doctor profiles linked to active `doctor` memberships, weekly recurring clinic-local working hours (multiple periods/day, overlap prevention), and full-day/multi-day clinic-local time-off entries.
-- **Appointment Scheduling**: Clinic-scoped booking, clinic-local calendar date & status filtering/pagination (`date`, `doctor_id`, `patient_id`, `status`, `limit`, `offset`), rescheduling, lifecycle status transitions (`scheduled`, `confirmed`, `checked_in`, `completed`, `cancelled`, `no_show`), cancellation slot release, and MySQL InnoDB locking (`Doctor -> Clinic (shared) -> Patient / Schedule / Appointment`) to prevent overlapping double-bookings.
+- **Appointment Scheduling, OPD Queue & Atomic Token Allocation**: Clinic-scoped booking, clinic-local calendar date & status filtering/pagination (`date`, `starts_after`, `order`, `doctor_id`, `patient_id`, `status`, `limit`, `offset`), atomic per-`(clinic_id, doctor_id, service_date)` OPD queue token counter (`appointment_token_counters`), receptionist walk-in registration & queue board (`/queue`, `GET /appointments/queue/today`, `POST /appointments/walk-in` with 10-minute backward walk-in grace window, `/check-in`, `/start-consultation`, `/complete`), enforced workflow transitions (`booked`, `checked_in`, `in_consultation`, `completed`, `cancelled`, `no_show`), cancellation slot release, consultation fee & manual payment tracking (`fee_amount`, `payment_status`, `payment_mode`, `POST /collect-payment` for `owner`/`admin`/`receptionist`), and strict entity lock hierarchy (`Doctor(s) -> Clinic (shared) -> Patient (FOR UPDATE when rescheduling) -> Appointment -> TokenCounter`) plus MySQL `1213` / PostgreSQL `40P01` deadlock retry.
+- **Razorpay TEST MODE Payments (`rzp_test_*`)**: Backend-only Razorpay Orders creation (`POST /api/v1/clinics/{clinic_id}/appointments/{appointment_id}/razorpay/order`), server-side Checkout HMAC-SHA256 verification (`POST .../razorpay/verify`), and raw-body HMAC webhook reconciliation (`POST /api/v1/webhooks/razorpay`) with duplicate `X-Razorpay-Event-Id` protection (`payment_webhook_events`) and strict `Appointment -> PaymentOrder` lock ordering. Configuration rejects `rzp_live_*` keys, and zero card numbers/CVVs are stored.
+- **External Integrations & Outbound Webhooks (`n8n` / WhatsApp Ready)**: Clinic-scoped `vx_live_*` API keys (SHA-256 hashed at rest, granular permission scopes, key rotation/revocation), multi-match phone lookup (`GET /api/v1/integrations/patients/by-phone` & `/lookup`), per-(clinic/key, IP) integration rate limiting, idempotent booking (`Idempotency-Key` + request hash verification), and encrypted-secret HMAC-SHA256 outbound webhooks (`appointment.created`, `appointment.status_updated`, `appointment.cancelled`) with SSRF and redirect protections. See [n8n & WhatsApp Integration Guide](docs/N8N_WHATSAPP_INTEGRATION.md).
 
 ### Timezone & Concurrency Notes
 
@@ -60,7 +62,7 @@ clinic-management-system/
 - Python 3.13
 - FastAPI & Uvicorn
 - Pydantic v2 & Pydantic Settings
-- SQLAlchemy 2 & PyMySQL
+- SQLAlchemy 2, `PyMySQL`, & `psycopg[binary]` (PostgreSQL / MySQL dual support)
 - Alembic
 - `pwdlib[argon2]` & `PyJWT`
 - Pytest & HTTPX
@@ -93,18 +95,11 @@ From `backend/`, copy the example template and set local values in `backend/.env
 cp .env.example .env
 ```
 
-Required / supported environment variable names (see `backend/.env.example` for placeholders):
-- `APP_NAME`
-- `APP_ENV`
-- `APP_DEBUG`
-- `DB_HOST`
-- `DB_PORT`
-- `DB_USER`
-- `DB_PASSWORD`
-- `DB_NAME`
-- `JWT_SECRET_KEY` (must be at least 32 bytes)
-- `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`
-- `CORS_ALLOWED_ORIGINS` (comma-separated frontend origins, defaults to `http://localhost:5173,http://127.0.0.1:5173`)
+Supported environment variables (see `backend/.env.example` and `backend/.env.production.example`):
+- Database: `DATABASE_URL` (`postgresql+psycopg://...`, `postgres://...`, or `mysql+pymysql://...`) OR discrete `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`
+- Security & Docs: `JWT_SECRET_KEY` (32+ bytes), `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`, `CORS_ALLOWED_ORIGINS`, `ENABLE_API_DOCS_IN_PROD`, `INTEGRATION_ENCRYPTION_KEY`
+- Rate Limits: `AUTH_RATE_LIMIT_REQUESTS`, `INTEGRATION_RATE_LIMIT_REQUESTS` (single-process in-memory sliding windows)
+- Razorpay TEST MODE: `RAZORPAY_KEY_ID` (`rzp_test_*` only), `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
 
 Ensure your local MySQL database exists:
 
@@ -222,6 +217,33 @@ Assuming the server is running at `http://127.0.0.1:8000`:
       -H "Authorization: Bearer $TOKEN"
     ```
 
+### Razorpay TEST MODE Payment & Webhook Example
+
+1. **Create server-side TEST order** (`rzp_test_*` configured):
+   ```bash
+   curl -s -X POST http://127.0.0.1:8000/api/v1/clinics/$CLINIC_ID/appointments/$APPT_ID/razorpay/order \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"fee_amount":"550.00"}'
+   ```
+2. **Verify Checkout payment signature (`HMAC-SHA256(order_id|payment_id, RAZORPAY_KEY_SECRET)`)**:
+   ```bash
+   curl -s -X POST http://127.0.0.1:8000/api/v1/clinics/$CLINIC_ID/appointments/$APPT_ID/razorpay/verify \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"razorpay_order_id":"order_test_1","razorpay_payment_id":"pay_test_1","razorpay_signature":"<hex-hmac>"}'
+   ```
+3. **Simulate signed Razorpay webhook (`payment.captured`)**:
+   ```bash
+   BODY='{"event":"payment.captured","payload":{"payment":{"entity":{"id":"pay_test_1","order_id":"order_test_1"}}}}'
+   SIG=$(python3 -c 'import hmac, hashlib, os, sys; print(hmac.new(os.environ["RAZORPAY_WEBHOOK_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())' <<< "$BODY")
+   curl -s -X POST http://127.0.0.1:8000/api/v1/webhooks/razorpay \
+     -H "X-Razorpay-Signature: $SIG" \
+     -H "X-Razorpay-Event-Id: evt_demo_001" \
+     -H "Content-Type: application/json" \
+     -d "$BODY"
+   ```
+
 ---
 
 ## Frontend Setup & Execution
@@ -279,19 +301,59 @@ Production static assets are emitted to `frontend/dist/`.
 
 ---
 
-## Security & API Limitations
+## Demonstration Data Seeding & Reset Procedure (Non-Production Only)
 
-- **Token storage**: Because the backend issues Bearer JWTs from `POST /api/v1/auth/login` rather than `HttpOnly` refresh/session cookies, the frontend stores the short-lived `access_token` and expiry timestamp in `localStorage`, strips it on logout or `401` responses, and never logs tokens to the console. For public production deployments, avoid untrusted third-party scripts (strict CSP) or migrate token transport to `HttpOnly`, `Secure`, `SameSite` cookies.
-- **CORS**: `backend/app/main.py` enables `CORSMiddleware` scoped strictly to `settings.cors_origins` (`CORS_ALLOWED_ORIGINS`) with `allow_credentials=False` and explicit `Authorization` / `Content-Type` headers. Set `CORS_ALLOWED_ORIGINS` to your deployed frontend origin(s) in production.
-- **Clinic discovery gap**: The backend API currently exposes `POST /api/v1/clinics` and `GET /api/v1/clinics/{clinic_id}` (no global `GET /api/v1/clinics` listing of a user's memberships). First-time members joining an existing clinic connect once via its numeric Clinic ID; connected workspaces are remembered per user in the browser.
-- **Reactivation**: Deactivated clinic members, patients, doctors, and clinics are soft-deactivated and excluded from default list endpoints; reactivation endpoints are not implemented in the backend API.
+An idempotent CLI seeder (`backend/app/seed_demo.py`) populates a **dedicated demonstration or staging database** with strictly fictional records on reserved `.example` domains:
+
+- **Clinics**: `Oakridge Family Health` (`slug=valoxis-oakridge`, `Asia/Kolkata`, `default_country_code=IN`) and `Harborview Specialty Center` (`slug=valoxis-harborview`, `America/New_York`, `default_country_code=US`)
+- **Demo Accounts** (all share the operator-chosen `VALOXIS_DEMO_PASSWORD`):
+
+| Email | Role | Clinic |
+| --- | --- | --- |
+| `elena.rostova@valoxis-demo.example` | `owner` | Oakridge Family Health |
+| `arjun.mehta@valoxis-demo.example` | `admin` | Oakridge Family Health |
+| `priya.nair@valoxis-demo.example` | `doctor` | Oakridge Family Health |
+| `meera.iyer@valoxis-demo.example` | `receptionist` | Oakridge Family Health |
+| `claire.bennett@valoxis-demo.example` | `owner` | Harborview Specialty Center |
+| `marcus.reed@valoxis-demo.example` | `doctor` | Harborview Specialty Center |
+| `noah.brooks@valoxis-demo.example` | `receptionist` | Harborview Specialty Center |
+
+- **Safety guards**: Refuses to run when `APP_ENV=production`, requires explicit `--confirm-demo`, and requires an explicit demo password (`VALOXIS_DEMO_PASSWORD` or `--demo-password`).
+
+```bash
+cd backend
+alembic upgrade head
+VALOXIS_DEMO_PASSWORD="<chosen-demo-only-password>" python -m app.seed_demo --confirm-demo
+```
+
+Re-running is idempotent (`Clinic.slug`, `User.email`, `Doctor`, `Patient`, `Appointment`). To **reset** a disposable PostgreSQL demo schema cleanly: drop/recreate the schema in that demo DB, then re-run `alembic upgrade head` followed by `python -m app.seed_demo --confirm-demo`.
+
+---
+
+## Security, Limitations & Remaining Deployment Blockers
+
+- **Single-process in-memory rate limiting**: Both `auth_rate_limiter` and `integration_rate_limiter` store sliding-window timestamps per worker process. Scaling horizontally across multiple Uvicorn workers or PaaS containers requires backing them with shared Redis before relying on them for distributed brute-force/enumeration protection.
+- **Database & Phone Parser Caveats**:
+  - `backend/requirements.txt` includes `psycopg[binary]>=3.2,<4.0` for PostgreSQL (`postgres://` / `postgresql+psycopg://`), and historical Alembic migrations were updated to dialect-portable booleans (`sa.true()` / `sa.false()`), **however** `psycopg` driver connectivity and live PostgreSQL/MySQL concurrent transactions have not yet been executed in this local workspace. Run `alembic upgrade head` + `/api/v1/health/db` on your target PostgreSQL/MySQL database before go-live.
+  - Phone normalization (`app/core/phone.py`) uses deterministic country prefix parsing rather than Google `libphonenumber` metadata because offline packaging prevented installing `phonenumbers`; verify non-listed country rules or swap in `phonenumbers` inside `app/core/phone.py` if expanding internationally beyond explicit `+CC...` E.164 inputs.
+- **Payment Gateway Scope**: Only Razorpay **TEST MODE** (`rzp_test_*`) backend order creation, payment signature verification, and webhook reconciliation are implemented (`rzp_live_*` keys are rejected). Moving to real money requires PCI/compliance review, frontend Checkout UI wiring if self-serve booking is added, and live-mode credential opt-in.
+- **Token storage & expiry handling (`localStorage` vs `HttpOnly` cookies)**: Because the backend issues Bearer JWTs from `POST /api/v1/auth/login`, the frontend stores short-lived `access_token` and expiry in `localStorage` and enforces CSP via `frontend/vercel.json`. Moving to `HttpOnly; Secure; SameSite=Lax` refresh cookies is recommended before commercial client onboarding.
+- **Clinic discovery & soft deactivation**: Active clinic `doctor` accounts can view clinic appointments without patient phone exposure on doctor appointment DTOs/queue views; soft-deactivated records do not have self-serve reactivation endpoints yet.
+
+---
+
+## Documentation
+
+- [n8n & WhatsApp Integration Guide](docs/N8N_WHATSAPP_INTEGRATION.md) — API keys, idempotent booking, HMAC webhook verification, and workflow design.
+- [Deployment Guide](DEPLOYMENT.md) — Low-cost **PostgreSQL (Neon/Render) + FastAPI (Render) + Vercel** and **Railway (MySQL) + Vercel** deployment guides, backups, and cost notes.
+- [Future AI Architecture (Not Implemented)](docs/AI_ARCHITECTURE.md) — Planned RAG, pre-retrieval tenant authorization, human-approved scheduling assistance, and free local dev architecture.
 
 ---
 
 ## Deployment Checklist
 
-1. Set `APP_ENV=production`, `APP_DEBUG=false`, a cryptographically random `JWT_SECRET_KEY` (32+ bytes), and production MySQL credentials in backend environment variables.
-2. Restrict `CORS_ALLOWED_ORIGINS` to exact HTTPS frontend origins.
-3. From `backend/`, run `alembic upgrade head` against the production MySQL database.
-4. From the `frontend/` directory, build the production frontend bundle (VITE_API_BASE_URL=https://api.yourdomain.com/api/v1 npm run build) and serve `frontend/dist/` over HTTPS (configuring SPA fallback to `index.html`).
-5. From `backend/`, run FastAPI behind TLS/HTTPS using an ASGI process manager (`uvicorn app.main:app --host 0.0.0.0 --port 8000`).
+1. Set `APP_ENV=production`, `APP_DEBUG=false`, a cryptographically random `JWT_SECRET_KEY` (32+ bytes), `INTEGRATION_ENCRYPTION_KEY`, and your PostgreSQL (`postgresql://...`) or MySQL `DATABASE_URL` in backend environment variables.
+2. Restrict `CORS_ALLOWED_ORIGINS` to exact HTTPS frontend origins and keep `ENABLE_API_DOCS_IN_PROD=false` unless deliberately exposing portfolio `/docs`.
+3. From `backend/`, run `alembic upgrade head` against the target database and verify `/api/v1/health/db`.
+4. From the `frontend/` directory, build `frontend/dist/` with `VITE_API_BASE_URL=https://your-api.example/api/v1 npm run build` and deploy with SPA rewrites (`frontend/vercel.json`).
+5. From `backend/`, run FastAPI behind TLS/HTTPS using Uvicorn (`uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`).

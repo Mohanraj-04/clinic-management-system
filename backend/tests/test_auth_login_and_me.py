@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import settings
 from app.core.security import JWT_ALGORITHM, decode_access_token, hash_password
 from app.db.session import get_db
-from app.main import app
+from app.main import app, create_app
 from app.models.user import User
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -325,3 +325,139 @@ def test_me_rejects_deactivated_and_deleted_users(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert deleted_response.status_code == 401
+
+
+def test_auth_rate_limit_blocks_excessive_attempts_and_sets_no_store_headers(
+    client: TestClient,
+    db_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _create_user(
+        db_session_factory,
+        email="ratelimit@clinic.example",
+        password="ClinicPass#2026",
+    )
+    monkeypatch.setattr(settings, "auth_rate_limit_requests", 2)
+    monkeypatch.setattr(settings, "auth_rate_limit_window_seconds", 60)
+
+    first = client.post(
+        "/api/v1/auth/login",
+        json={"email": "ratelimit@clinic.example", "password": "WrongPassword1"},
+    )
+    assert first.status_code == 401
+    assert first.headers.get("cache-control") == "no-store"
+    assert first.headers.get("pragma") == "no-cache"
+
+    second = client.post(
+        "/api/v1/auth/login",
+        json={"email": "ratelimit@clinic.example", "password": "WrongPassword2"},
+    )
+    assert second.status_code == 401
+
+    blocked = client.post(
+        "/api/v1/auth/login",
+        json={"email": "ratelimit@clinic.example", "password": "ClinicPass#2026"},
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) >= 1
+    assert blocked.json() == {
+        "detail": "Too many authentication attempts. Please try again later."
+    }
+
+    for idx in range(2):
+        reg_res = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"newreg{idx}@clinic.example",
+                "password": "ClinicPass#2026",
+                "full_name": f"New Reg {idx}",
+            },
+        )
+        assert reg_res.status_code == 201
+
+    blocked_register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "newreg3@clinic.example",
+            "password": "ClinicPass#2026",
+            "full_name": "New Reg 3",
+        },
+    )
+    assert blocked_register.status_code == 429
+
+
+def test_request_size_limit_and_safe_unhandled_exception_response(
+    db_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "request_max_body_bytes", 120)
+    monkeypatch.setattr(settings, "rate_limit_enabled", False)
+    monkeypatch.setattr(settings, "app_debug", False)
+
+    hardened_app = create_app()
+    client_limited = TestClient(hardened_app, raise_server_exceptions=False)
+    oversized = client_limited.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "user@clinic.example",
+            "password": "x" * 200,
+        },
+    )
+    assert oversized.status_code == 413
+    assert oversized.json() == {"detail": "Request payload is too large."}
+
+    def _boom_db():
+        raise RuntimeError("sensitive internal db connection string")
+
+    hardened_app.dependency_overrides[get_db] = _boom_db
+    crash_res = client_limited.post(
+        "/api/v1/auth/login",
+        json={"email": "user@clinic.example", "password": "short"},
+    )
+    assert crash_res.status_code == 500
+    assert crash_res.json() == {"detail": "Internal server error."}
+    assert "sensitive" not in crash_res.text
+
+
+def test_auth_schemas_forbid_extra_fields_and_unknown_login_runs_dummy_verify(
+    client: TestClient,
+    db_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import user_service
+
+    extra_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "strict@clinic.example",
+            "password": "ClinicPass#2026",
+            "full_name": "Strict User",
+            "role": "owner",
+        },
+    )
+    assert extra_reg.status_code == 422
+
+    extra_login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "strict@clinic.example",
+            "password": "ClinicPass#2026",
+            "unexpected": True,
+        },
+    )
+    assert extra_login.status_code == 422
+
+    verify_calls: list[bool] = []
+    real_verify = user_service.verify_password
+
+    def _spy_verify(plain: str, hashed: str) -> bool:
+        verify_calls.append(True)
+        return real_verify(plain, hashed)
+
+    monkeypatch.setattr(user_service, "verify_password", _spy_verify)
+    missing_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "nobody@clinic.example", "password": "SomePassword123"},
+    )
+    assert missing_res.status_code == 401
+    assert verify_calls == [True]

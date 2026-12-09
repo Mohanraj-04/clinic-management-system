@@ -32,7 +32,7 @@ def upgrade() -> None:
             server_default=sa.text("30"),
             nullable=False,
         ),
-        sa.Column('is_active', sa.Boolean(), server_default=sa.text("1"), nullable=False),
+        sa.Column('is_active', sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column(
             'created_at',
             sa.DateTime(timezone=True),

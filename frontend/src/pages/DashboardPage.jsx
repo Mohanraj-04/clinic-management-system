@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { listAppointments } from "../api/appointments";
 import { listDoctors } from "../api/doctors";
-import { listPatients } from "../api/patients";
+import { searchPatients } from "../api/patients";
 import { AppointmentStatusBadge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
@@ -23,6 +23,7 @@ import {
 } from "../components/ui/Feedback";
 import { useClinic } from "../context/ClinicContext";
 import {
+  formatCalendarDate,
   formatZonedDateTime,
   formatZonedTime,
   getTodayInTimeZone,
@@ -30,9 +31,9 @@ import {
 import { canManageAppointments } from "../utils/permissions";
 
 const ACTIVE_UPCOMING_STATUSES = new Set([
-  "scheduled",
-  "confirmed",
+  "booked",
   "checked_in",
+  "in_consultation",
 ]);
 
 export function DashboardPage() {
@@ -44,9 +45,10 @@ export function DashboardPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [patients, setPatients] = useState([]);
+  const [patientTotal, setPatientTotal] = useState(0);
   const [doctors, setDoctors] = useState([]);
   const [todayResult, setTodayResult] = useState({ items: [], total: 0 });
+  const [upcomingResult, setUpcomingResult] = useState({ items: [], total: 0 });
   const [recentResult, setRecentResult] = useState({ items: [], total: 0 });
 
   const loadDashboard = useCallback(async () => {
@@ -54,17 +56,24 @@ export function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [patientsData, doctorsData, todayAppts, allAppts] =
+      const nowIso = new Date().toISOString();
+      const [patientsPage, doctorsData, todayAppts, upcomingAppts, recentAppts] =
         await Promise.all([
-          listPatients(clinicId),
+          searchPatients(clinicId, { limit: 1 }),
           listDoctors(clinicId),
           listAppointments(clinicId, { date: todayStr, limit: 100 }),
-          listAppointments(clinicId, { limit: 100 }),
+          listAppointments(clinicId, {
+            starts_after: nowIso,
+            order: "asc",
+            limit: 20,
+          }),
+          listAppointments(clinicId, { order: "desc", limit: 8 }),
         ]);
-      setPatients(patientsData);
+      setPatientTotal(patientsPage?.total ?? 0);
       setDoctors(doctorsData);
       setTodayResult(todayAppts);
-      setRecentResult(allAppts);
+      setUpcomingResult(upcomingAppts);
+      setRecentResult(recentAppts);
     } catch (err) {
       setError(err?.message || "Failed to load dashboard overview.");
     } finally {
@@ -76,10 +85,6 @@ export function DashboardPage() {
     loadDashboard();
   }, [loadDashboard]);
 
-  const patientMap = useMemo(
-    () => new Map(patients.map((p) => [p.id, p])),
-    [patients]
-  );
   const doctorMap = useMemo(
     () => new Map(doctors.map((d) => [d.id, d])),
     [doctors]
@@ -87,20 +92,28 @@ export function DashboardPage() {
 
   const upcomingAppointments = useMemo(() => {
     const nowMs = Date.now();
-    return recentResult.items
-      .filter(
-        (appt) =>
-          ACTIVE_UPCOMING_STATUSES.has(appt.status) &&
-          new Date(appt.starts_at).getTime() > nowMs
+    const byId = new Map();
+    for (const appt of upcomingResult.items) {
+      if (
+        ACTIVE_UPCOMING_STATUSES.has(appt.status) &&
+        new Date(appt.starts_at).getTime() > nowMs
+      ) {
+        byId.set(appt.id, appt);
+      }
+    }
+    return Array.from(byId.values())
+      .sort(
+        (a, b) =>
+          new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime()
       )
       .slice(0, 6);
-  }, [recentResult.items]);
+  }, [upcomingResult.items]);
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Overview"
-        subtitle={`${clinic?.name} · Today is ${todayStr} (${clinicTimezone})`}
+        subtitle={`${clinic?.name} · Today is ${formatCalendarDate(todayStr)} (${clinicTimezone})`}
         actions={
           <>
             {canManageAppointments(role) ? (
@@ -111,6 +124,11 @@ export function DashboardPage() {
                 </Button>
               </Link>
             ) : null}
+            <Link to="/queue">
+              <Button variant="secondary" size="sm">
+                Today&apos;s OPD queue
+              </Button>
+            </Link>
             <Link to="/appointments">
               <Button variant="secondary" size="sm">
                 View schedule
@@ -135,7 +153,7 @@ export function DashboardPage() {
                 <Users className="w-4 h-4 text-slate-400" />
               </div>
               <p className="text-2xl font-semibold text-slate-900 mt-2 tabular-nums">
-                {patients.length}
+                {patientTotal}
               </p>
               <Link
                 to="/patients"
@@ -174,10 +192,10 @@ export function DashboardPage() {
                 {todayResult.total}
               </p>
               <Link
-                to={`/appointments?date=${todayStr}`}
+                to="/queue"
                 className="text-xs text-teal-700 hover:text-teal-800 font-medium inline-flex items-center gap-1 mt-2"
               >
-                Today&apos;s queue
+                Open OPD queue
                 <ArrowRight className="w-3 h-3" />
               </Link>
             </Card>
@@ -204,7 +222,7 @@ export function DashboardPage() {
             <Card className="lg:col-span-7">
               <CardHeader
                 title="Today's schedule"
-                description={`Clinic-local calendar date ${todayStr} (${clinicTimezone})`}
+                description={`Clinic-local date ${formatCalendarDate(todayStr)} (${clinicTimezone})`}
                 action={
                   <Link
                     to={`/appointments?date=${todayStr}`}
@@ -233,7 +251,6 @@ export function DashboardPage() {
               ) : (
                 <div className="divide-y divide-slate-200">
                   {todayResult.items.slice(0, 8).map((appt) => {
-                    const patient = patientMap.get(appt.patient_id);
                     const doctor = doctorMap.get(appt.doctor_id);
                     return (
                       <div
@@ -242,10 +259,11 @@ export function DashboardPage() {
                       >
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-slate-900 truncate">
-                            {patient?.full_name || `Patient #${appt.patient_id}`}
+                            {appt.patient_name || `Patient #${appt.patient_id}`}
                           </p>
                           <p className="text-xs text-slate-500 mt-0.5 truncate">
-                            {doctor?.user?.full_name ||
+                            {appt.doctor_name ||
+                              doctor?.user?.full_name ||
                               `Doctor #${appt.doctor_id}`}
                             {appt.reason ? ` · ${appt.reason}` : ""}
                           </p>
@@ -269,9 +287,9 @@ export function DashboardPage() {
                 <CardHeader
                   title="Upcoming active appointments"
                   description={
-                    recentResult.total > recentResult.items.length
-                      ? `Checked across first ${recentResult.items.length} chronological visits`
-                      : "Next scheduled, confirmed, or checked-in visits"
+                    upcomingResult.total > upcomingResult.items.length
+                      ? `Showing next active visits (${upcomingResult.total} booked ahead)`
+                      : "Next booked, checked-in, or in-consultation visits"
                   }
                 />
                 {upcomingAppointments.length === 0 ? (
@@ -283,7 +301,6 @@ export function DashboardPage() {
                 ) : (
                   <div className="divide-y divide-slate-200">
                     {upcomingAppointments.map((appt) => {
-                      const patient = patientMap.get(appt.patient_id);
                       const doctor = doctorMap.get(appt.doctor_id);
                       return (
                         <div
@@ -292,7 +309,7 @@ export function DashboardPage() {
                         >
                           <div className="min-w-0">
                             <p className="text-sm font-medium text-slate-900 truncate">
-                              {patient?.full_name ||
+                              {appt.patient_name ||
                                 `Patient #${appt.patient_id}`}
                             </p>
                             <p className="text-xs text-slate-500 mt-0.5 truncate tabular-nums">
@@ -301,7 +318,8 @@ export function DashboardPage() {
                                 clinicTimezone
                               )}{" "}
                               ·{" "}
-                              {doctor?.user?.full_name ||
+                              {appt.doctor_name ||
+                                doctor?.user?.full_name ||
                                 `Doctor #${appt.doctor_id}`}
                             </p>
                           </div>

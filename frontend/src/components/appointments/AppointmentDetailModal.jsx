@@ -5,7 +5,7 @@ import {
   updateAppointmentStatus,
 } from "../../api/appointments";
 import { getDoctor } from "../../api/doctors";
-import { AppointmentStatusBadge } from "../ui/Badge";
+import { AppointmentStatusBadge, PaymentStatusBadge, SourceBadge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ErrorAlert } from "../ui/Feedback";
@@ -23,20 +23,15 @@ import {
 } from "../../utils/permissions";
 
 const STATUS_TRANSITIONS = {
-  scheduled: [
-    { value: "confirmed", label: "Confirm" },
+  booked: [
     { value: "checked_in", label: "Check in" },
-    { value: "completed", label: "Mark completed" },
-    { value: "no_show", label: "Mark no-show" },
-  ],
-  confirmed: [
-    { value: "checked_in", label: "Check in" },
-    { value: "completed", label: "Mark completed" },
     { value: "no_show", label: "Mark no-show" },
   ],
   checked_in: [
+    { value: "in_consultation", label: "Start consultation" },
+  ],
+  in_consultation: [
     { value: "completed", label: "Mark completed" },
-    { value: "no_show", label: "Mark no-show" },
   ],
   completed: [],
   cancelled: [],
@@ -170,15 +165,23 @@ export function AppointmentDetailModal({
             />
           ) : null}
 
-          <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-md px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-4 py-3">
             <div className="flex items-center gap-2.5">
               <Calendar className="w-4 h-4 text-teal-700" />
               <div className="text-sm font-medium text-slate-900 tabular-nums">
                 {formatZonedTime(appointment.starts_at, clinicTimezone)} –{" "}
                 {formatZonedTime(appointment.ends_at, clinicTimezone)}
               </div>
+              {appointment.token_number != null ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-teal-700 text-white text-xs font-semibold tabular-nums">
+                  Token #{appointment.token_number}
+                </span>
+              ) : null}
             </div>
-            <AppointmentStatusBadge status={appointment.status} />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <SourceBadge source={appointment.source} />
+              <AppointmentStatusBadge status={appointment.status} />
+            </div>
           </div>
 
           <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
@@ -206,7 +209,19 @@ export function AppointmentDetailModal({
                 </dd>
               ) : null}
             </div>
-            <div className="sm:col-span-2">
+            <div>
+              <dt className="text-xs text-slate-500">Consultation fee</dt>
+              <dd className="mt-0.5 flex items-center gap-2">
+                <span className="font-semibold text-slate-900 tabular-nums">
+                  ₹{Number(appointment.fee_amount ?? 0).toFixed(2)}
+                </span>
+                <PaymentStatusBadge
+                  status={appointment.payment_status}
+                  mode={appointment.payment_mode}
+                />
+              </dd>
+            </div>
+            <div>
               <dt className="text-xs text-slate-500">Visit reason / notes</dt>
               <dd className="text-slate-800 mt-0.5">
                 {appointment.reason || "No notes recorded."}
