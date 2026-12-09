@@ -53,6 +53,7 @@ export function PatientsPage() {
 
   const canCreate = canManagePatients(role);
   const canEdit = canEditPatient(role);
+  const canAuthorizeSharedPhone = canManagePatients(role);
   const canDeactivate = isOwnerOrAdmin(role);
 
   const PAGE_SIZE = 25;
@@ -190,13 +191,20 @@ export function PatientsPage() {
       return;
     }
 
+    const trimmedPhone = phone.trim() || null;
+    const origPhone = editingPatient?.phone ? editingPatient.phone.trim() : null;
+    const phoneChanged = !editingPatient || trimmedPhone !== origPhone;
     const payload = {
       full_name: fullName.trim(),
       email: email.trim() || null,
-      phone: phone.trim() || null,
       date_of_birth: dob || null,
-      allow_shared_phone_create: allowSharedPhone,
     };
+    if (phoneChanged) {
+      payload.phone = trimmedPhone;
+    }
+    if (canAuthorizeSharedPhone && (!editingPatient || phoneChanged) && allowSharedPhone) {
+      payload.allow_shared_phone_create = true;
+    }
 
     setFormErrors({});
     setSaving(true);
@@ -500,14 +508,21 @@ export function PatientsPage() {
                   </li>
                 ))}
               </ul>
-              <label className="flex items-center gap-2 font-medium cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={allowSharedPhone}
-                  onChange={(e) => setAllowSharedPhone(e.target.checked)}
-                />
-                Confirm sharing this phone with existing family member(s)
-              </label>
+              {canAuthorizeSharedPhone ? (
+                <label className="flex items-center gap-2 font-medium cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={allowSharedPhone}
+                    onChange={(e) => setAllowSharedPhone(e.target.checked)}
+                  />
+                  Confirm sharing this phone with existing family member(s)
+                </label>
+              ) : (
+                <p className="font-medium text-amber-800 pt-1">
+                  Only clinic owners, admins, or receptionists can assign a shared
+                  family phone number.
+                </p>
+              )}
             </div>
           ) : null}
 

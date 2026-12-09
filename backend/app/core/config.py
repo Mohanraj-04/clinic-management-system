@@ -16,6 +16,8 @@ _INSECURE_JWT_MARKERS = (
     "test-secret",
     "secret-key",
     "example",
+    "generate-",
+    "placeholder",
 )
 
 
@@ -52,6 +54,7 @@ class Settings(BaseSettings):
     webhook_timeout_seconds: float = Field(default=5.0, ge=0.5, le=30.0)
     webhook_max_attempts: int = Field(default=2, ge=1, le=5)
     webhook_allow_http_in_dev: bool = True
+    webhook_encryption_enabled: bool = False
 
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
@@ -153,6 +156,10 @@ class Settings(BaseSettings):
             )
 
         enc_key = self.integration_encryption_key.strip()
+        if self.webhook_encryption_enabled and not enc_key:
+            raise ValueError(
+                "INTEGRATION_ENCRYPTION_KEY is required when WEBHOOK_ENCRYPTION_ENABLED is true in production."
+            )
         if enc_key:
             lowered_enc = enc_key.lower()
             if len(enc_key.encode("utf-8")) < _MIN_JWT_SECRET_BYTES or any(

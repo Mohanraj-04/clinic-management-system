@@ -329,14 +329,16 @@ Check official pricing pages before activating any plan, as free-tier quotas and
   - **Pro plan**: **$20/month per seat** — required for **commercial clinic/client production deployments**, team collaboration, and commercial SLA/limits.
 
 ### Low-Cost PostgreSQL Portfolio Path (Neon + Render Free Tier + Vercel Hobby)
-The backend now supports PostgreSQL cleanly alongside MySQL (`psycopg[binary]` in `backend/requirements.txt`, `postgres://`/`postgresql://` -> `postgresql+psycopg://` URL normalization in `app/core/config.py`, dialect-portable booleans `sa.true()`/`sa.false()` across all Alembic migrations, and SQLSTATE `40P01` deadlock retry detection in `app/services/clinic_membership_service.py`):
-- **Database**: Provision a free **Neon** PostgreSQL database (`?sslmode=require` included automatically in the Neon connection string). Store that URL as `DATABASE_URL` in Render.
-- **Backend Web Service (Render)**:
+The backend supports PostgreSQL cleanly alongside MySQL (`psycopg[binary]>=3.2,<4.0` in `backend/requirements.txt`, `postgres://`/`postgresql://` -> `postgresql+psycopg://` URL normalization in `app/core/config.py`, dialect-portable booleans `sa.true()`/`sa.false()` across all Alembic migrations, and SQLSTATE `40P01` deadlock retry detection in `app/services/clinic_membership_service.py`):
+- **Database (Neon PostgreSQL)**: Provision a free **Neon** PostgreSQL database and copy its TLS connection string (`?sslmode=require`). Keep `DB_USER` and `DB_NAME` **unset** in Render so `DATABASE_URL` is used instead of discrete MySQL settings.
+- **Backend Web Service (Render Free Tier)**:
   - **Root Directory**: `backend`
+  - **Runtime / Python Version**: Configured via `backend/.python-version` (`3.13`), or set `PYTHON_VERSION=3.13.5` in Render Environment.
   - **Build Command**: `pip install -r requirements.txt`
-  - **Pre-deploy / Release Command** (or run once via Shell before traffic): `alembic upgrade head`
-  - **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`
+  - **Migrations (Render Free Tier caveat)**: Render Free web services do **not** include Pre-Deploy Commands or interactive Shell access. Run `alembic upgrade head` either remotely against Neon's TLS URL from a trusted operator terminal/CI job **before** deploy, or prefix the Start Command (single Uvicorn worker):
+    `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`
   - **Health Check Path**: `/api/v1/health`
+  - **Required Production Env Vars**: `APP_ENV=production`, `APP_DEBUG=false`, `DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ALLOWED_ORIGINS` (exact HTTPS Vercel origin), `TRUST_PROXY_HEADERS=true`, `WEBHOOK_ENCRYPTION_ENABLED=true`, and `INTEGRATION_ENCRYPTION_KEY`.
   - Note: Render Free web services spin down after inactivity (cold-start latency on first request); upgrading to Starter removes cold starts.
 - **Frontend (Vercel Hobby)**:
   - Keep **Root Directory** = `frontend`, `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api/v1`, and verify `frontend/vercel.json` CSP/SPA rewrites.

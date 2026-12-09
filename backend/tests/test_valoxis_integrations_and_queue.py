@@ -341,6 +341,18 @@ def test_api_key_lifecycle_hashing_scopes_rotation_and_cross_clinic_isolation(
     )
 
     # Cross-clinic isolation: key for Clinic A cannot access Clinic B availability/patient/appointment
+    avail_date = _future_weekday(0).isoformat()
+    ok_avail = client.get(
+        "/api/v1/integrations/availability",
+        headers={"X-Clinic-API-Key": rotated_raw},
+        params={"date": avail_date},
+    )
+    assert ok_avail.status_code == 200
+    avail_items = ok_avail.json()
+    assert len(avail_items) >= 1
+    assert avail_items[0]["doctor_id"] == a["doc1"].id
+    assert len(avail_items[0]["available_slots"]) >= 1
+
     cross_doc = client.get(
         "/api/v1/integrations/availability",
         headers={"X-Clinic-API-Key": rotated_raw},
@@ -419,6 +431,21 @@ def test_integration_idempotency_replay_mismatch_race_and_cross_clinic_isolation
     ).json()["api_key"]
 
     # Configure outbound webhook on Clinic A
+    # Excessive decimal fee_amount rejected cleanly (422) rather than 500
+    bad_fee_date = _future_weekday(0).isoformat()
+    bad_fee = client.post(
+        "/api/v1/integrations/appointments",
+        headers={"X-Clinic-API-Key": key_a, "Idempotency-Key": "evt_bad_fee_1"},
+        json={
+            "patient_id": a["patient"].id,
+            "doctor_id": a["doc1"].id,
+            "starts_at": f"{bad_fee_date}T04:00:00+00:00",
+            "ends_at": f"{bad_fee_date}T04:30:00+00:00",
+            "fee_amount": "999999999.99",
+        },
+    )
+    assert bad_fee.status_code == 422
+
     wh_resp = client.put(
         f"/api/v1/clinics/{a['clinic'].id}/webhook",
         headers=_jwt_header(a["owner"]),
@@ -871,14 +898,21 @@ def test_opd_token_allocation_queue_today_walkin_workflow_and_fee_collection(
     assert paid_resp.json()["fee_amount"] == "650.25"
     assert paid_resp.json()["payment_collected_by_user_id"] == a["receptionist"].id
 
-    # Updating payment mode on active/completed appointment is allowed; cancelled appointment blocks payment (409)
-    updated_pay = client.post(
+    # Idempotent repeat of exact same fee+mode succeeds (200); conflicting second payment fails (409)
+    repeat_pay = client.post(
+        f"/api/v1/clinics/{clinic_id}/appointments/{appt2_id}/collect-payment",
+        headers=_jwt_header(a["receptionist"]),
+        json={"payment_mode": "cash"},
+    )
+    assert repeat_pay.status_code == 200
+    assert repeat_pay.json()["payment_mode"] == "cash"
+
+    conflicting_pay = client.post(
         f"/api/v1/clinics/{clinic_id}/appointments/{appt2_id}/collect-payment",
         headers=_jwt_header(a["receptionist"]),
         json={"payment_mode": "upi"},
     )
-    assert updated_pay.status_code == 200
-    assert updated_pay.json()["payment_mode"] == "upi"
+    assert conflicting_pay.status_code == 409
 
     # Cancel w3 and confirm collecting payment on cancelled appointment returns 409
     w3_id = w3.json()["id"]

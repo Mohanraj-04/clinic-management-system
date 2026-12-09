@@ -6,7 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field
 class RazorpayOrderCreateRequest(BaseModel):
     """Optional override fee amount when initiating a Razorpay TEST MODE order."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"examples": [{"fee_amount": "550.00"}]},
+    )
 
     fee_amount: Decimal | None = Field(default=None, ge=Decimal("1.00"), max_digits=10, decimal_places=2)
 

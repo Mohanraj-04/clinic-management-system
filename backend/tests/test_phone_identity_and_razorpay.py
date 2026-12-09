@@ -934,3 +934,260 @@ def test_razorpay_test_mode_order_verify_webhook_and_live_key_guard(
         assert a3.payment_status == PaymentStatus.UNPAID.value
         assert po3.status == PaymentOrderStatus.FAILED.value
         assert po3.failure_reason == "Bank declined test transaction"
+
+
+def test_razorpay_missing_order_404_malformed_webhook_422_paid_twice_and_lock_free_http(
+    client: TestClient, db_session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with db_session_factory() as db:
+        seed = _seed_clinic(db, suffix="rzpedge", default_country_code="IN")
+        p1 = Patient(
+            clinic_id=seed.clinic.id,
+            full_name="Edge Patient",
+            phone="+91 98444 66666",
+            phone_e164="+919844466666",
+            phone_digits="919844466666",
+            is_active=True,
+        )
+        db.add(p1)
+        db.flush()
+        start = datetime.now(timezone.utc) + timedelta(hours=2)
+        appt_manual = Appointment(
+            clinic_id=seed.clinic.id,
+            patient_id=p1.id,
+            doctor_id=seed.doctor.id,
+            starts_at=start,
+            ends_at=start + timedelta(minutes=15),
+            status=AppointmentStatus.BOOKED.value,
+            fee_amount=Decimal("500.00"),
+            payment_status=PaymentStatus.UNPAID.value,
+            payment_mode=PaymentMode.NONE.value,
+        )
+        appt_lock = Appointment(
+            clinic_id=seed.clinic.id,
+            patient_id=p1.id,
+            doctor_id=seed.doctor.id,
+            starts_at=start + timedelta(hours=1),
+            ends_at=start + timedelta(hours=1, minutes=15),
+            status=AppointmentStatus.BOOKED.value,
+            fee_amount=Decimal("600.00"),
+            payment_status=PaymentStatus.UNPAID.value,
+            payment_mode=PaymentMode.NONE.value,
+        )
+        db.add_all([appt_manual, appt_lock])
+        db.commit()
+        m_id, l_id = appt_manual.id, appt_lock.id
+
+    call_trace: list[str] = []
+    http_calls = {"n": 0}
+    orig_lock = payment_service._lock_appointment_with_doctors
+
+    def traced_lock(*args, **kwargs):
+        call_trace.append("db_lock")
+        return orig_lock(*args, **kwargs)
+
+    def fake_handler(request: httpx.Request) -> httpx.Response:
+        call_trace.append("http_post")
+        http_calls["n"] += 1
+        payload = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "id": f"order_edge_{http_calls['n']}",
+                "amount": payload["amount"],
+                "currency": payload["currency"],
+                "receipt": payload["receipt"],
+                "status": "created",
+            },
+        )
+
+    real_httpx_client = httpx.Client
+
+    def mock_httpx_client(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(fake_handler)
+        return real_httpx_client(**kwargs)
+
+    monkeypatch.setattr(payment_service, "_lock_appointment_with_doctors", traced_lock)
+    monkeypatch.setattr(payment_service.httpx, "Client", mock_httpx_client)
+
+    # 1. Missing Razorpay order -> clean 404 Not Found (never 500 TypeError)
+    missing_sig = payment_service.sign_razorpay_payment(
+        settings.razorpay_key_secret, "order_nonexistent", "pay_1"
+    )
+    missing_resp = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/appointments/{m_id}/razorpay/verify",
+        headers=_auth_header(seed.receptionist.id),
+        json={
+            "razorpay_order_id": "order_nonexistent",
+            "razorpay_payment_id": "pay_1",
+            "razorpay_signature": missing_sig,
+        },
+    )
+    assert missing_resp.status_code == 404
+    assert "not found" in missing_resp.json()["detail"].lower()
+
+    # 2. Malformed Razorpay webhook JSON (even with valid HMAC) -> controlled 422
+    bad_json = b"{not-valid-json"
+    bad_json_sig = payment_service.sign_razorpay_webhook_body(
+        settings.razorpay_webhook_secret, bad_json
+    )
+    wh_422 = client.post(
+        "/api/v1/webhooks/razorpay",
+        content=bad_json,
+        headers={
+            "X-Razorpay-Signature": bad_json_sig,
+            "X-Razorpay-Event-Id": "evt_malformed_1",
+        },
+    )
+    assert wh_422.status_code == 422
+
+    # 3. Order creation executes HTTP BEFORE acquiring Appointment FOR UPDATE locks & reuses open order
+    call_trace.clear()
+    o1 = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/appointments/{l_id}/razorpay/order",
+        headers=_auth_header(seed.receptionist.id),
+    )
+    assert o1.status_code == 201
+    assert call_trace == ["http_post", "db_lock"]
+
+    # Repeat order creation for same appointment & fee reuses existing open order (no duplicate HTTP)
+    o1_retry = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/appointments/{l_id}/razorpay/order",
+        headers=_auth_header(seed.receptionist.id),
+    )
+    assert o1_retry.status_code == 201
+    assert o1_retry.json()["provider_order_id"] == "order_edge_1"
+    assert http_calls["n"] == 1
+
+    # Capture via verify, then verify second collection / mismatched verify / manual override -> 409
+    v_sig = payment_service.sign_razorpay_payment(
+        settings.razorpay_key_secret, "order_edge_1", "pay_edge_1"
+    )
+    v_ok = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/appointments/{l_id}/razorpay/verify",
+        headers=_auth_header(seed.receptionist.id),
+        json={
+            "razorpay_order_id": "order_edge_1",
+            "razorpay_payment_id": "pay_edge_1",
+            "razorpay_signature": v_sig,
+        },
+    )
+    assert v_ok.status_code == 200
+
+    manual_after_rzp = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/appointments/{l_id}/collect-payment",
+        headers=_auth_header(seed.receptionist.id),
+        json={"payment_mode": "cash"},
+    )
+    assert manual_after_rzp.status_code == 409
+
+    # 4. Manual cash payment first -> delayed Razorpay webhook on earlier order ignores overwrite
+    pre_order = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/appointments/{m_id}/razorpay/order",
+        headers=_auth_header(seed.receptionist.id),
+    )
+    assert pre_order.status_code == 201
+    pre_order_id = pre_order.json()["provider_order_id"]
+
+    cash_ok = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/appointments/{m_id}/collect-payment",
+        headers=_auth_header(seed.receptionist.id),
+        json={"fee_amount": "500.00", "payment_mode": "cash"},
+    )
+    assert cash_ok.status_code == 200
+
+    wh_body = json.dumps(
+        {
+            "event": "payment.captured",
+            "payload": {
+                "payment": {"entity": {"id": "pay_late", "order_id": pre_order_id}}
+            },
+        }
+    ).encode("utf-8")
+    wh_sig = payment_service.sign_razorpay_webhook_body(
+        settings.razorpay_webhook_secret, wh_body
+    )
+    late_wh = client.post(
+        "/api/v1/webhooks/razorpay",
+        content=wh_body,
+        headers={
+            "X-Razorpay-Signature": wh_sig,
+            "X-Razorpay-Event-Id": "evt_late_1",
+        },
+    )
+    assert late_wh.status_code == 200
+    assert late_wh.json()["status"] == "already_paid_ignored"
+    with db_session_factory() as db:
+        m_appt = db.get(Appointment, m_id)
+        assert m_appt.payment_mode == PaymentMode.CASH.value
+
+
+def test_national_phone_search_clinic_country_code_exposure_and_doctor_nonphone_edit(
+    client: TestClient, db_session_factory
+) -> None:
+    with db_session_factory() as db:
+        seed = _seed_clinic(db, suffix="ccsrch", default_country_code="IN")
+
+    # GET /api/v1/clinics returns default_country_code
+    clinics_resp = client.get(
+        "/api/v1/clinics",
+        headers=_auth_header(seed.owner.id),
+    )
+    assert clinics_resp.status_code == 200
+    assert clinics_resp.json()[0]["default_country_code"] == "IN"
+
+    # Create Indian national phone patient + family member + international UK patient
+    p1 = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/patients",
+        headers=_auth_header(seed.receptionist.id),
+        json={"full_name": "Rohan Nair", "phone": "9876543210"},
+    )
+    assert p1.status_code == 201
+    p1_id = p1.json()["id"]
+
+    p_fam = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/patients",
+        headers=_auth_header(seed.receptionist.id),
+        json={
+            "full_name": "Meera Nair",
+            "phone": "9876543210",
+            "allow_shared_phone_create": True,
+        },
+    )
+    assert p_fam.status_code == 201
+
+    p_uk = client.post(
+        f"/api/v1/clinics/{seed.clinic.id}/patients",
+        headers=_auth_header(seed.receptionist.id),
+        json={"full_name": "Oliver Smith", "phone": "+44 20 7946 0958"},
+    )
+    assert p_uk.status_code == 201
+
+    # Numeric national searches (full, partial prefix, trunk 0) match Indian patients
+    for q in ("9876543210", "98765", "098765"):
+        res = client.get(
+            f"/api/v1/clinics/{seed.clinic.id}/patients/search",
+            params={"q": q},
+            headers=_auth_header(seed.receptionist.id),
+        )
+        assert res.status_code == 200
+        names = [i["full_name"] for i in res.json()["items"]]
+        assert "Rohan Nair" in names and "Meera Nair" in names
+
+    # International prefix search matches UK patient cleanly
+    res_uk = client.get(
+        f"/api/v1/clinics/{seed.clinic.id}/patients/search",
+        params={"q": "+44207946"},
+        headers=_auth_header(seed.receptionist.id),
+    )
+    assert res_uk.status_code == 200
+    assert [i["full_name"] for i in res_uk.json()["items"]] == ["Oliver Smith"]
+
+    # Doctor role can update non-phone fields even if unchanged phone is included (no false 409/403)
+    doc_edit = client.patch(
+        f"/api/v1/clinics/{seed.clinic.id}/patients/{p1_id}",
+        headers=_auth_header(seed.doctor_user.id),
+        json={"full_name": "Rohan K. Nair", "phone": "9876543210"},
+    )
+    assert doc_edit.status_code == 200
+    assert doc_edit.json()["full_name"] == "Rohan K. Nair"

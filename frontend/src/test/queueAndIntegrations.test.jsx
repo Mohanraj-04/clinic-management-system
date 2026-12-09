@@ -11,6 +11,8 @@ import { AuthProvider } from "../context/AuthContext";
 import { ClinicProvider } from "../context/ClinicContext";
 import { ToastProvider } from "../context/ToastContext";
 import { LoginPage } from "../pages/LoginPage";
+import { AppointmentsPage } from "../pages/AppointmentsPage";
+import { ClinicSelectPage } from "../pages/ClinicSelectPage";
 import { PatientsPage } from "../pages/PatientsPage";
 import { QueuePage } from "../pages/QueuePage";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -623,6 +625,173 @@ describe("Valoxis Clinic OS OPD Queue, Walk-In, Payment & Integrations UI", () =
         patient_full_name: "Riya Sharma",
         allow_shared_phone_create: true,
       })
+    );
+  });
+
+  it("omits unchanged phone when editing a patient and shows doctor RBAC guidance on shared phone 409", async () => {
+    seedAuthenticatedClinic({ role: "doctor" });
+    vi.spyOn(patientApi, "searchPatients").mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          full_name: "Shared Patient",
+          email: "shared@example.com",
+          phone: "+91 98765 43210",
+          date_of_birth: null,
+          is_active: true,
+        },
+      ],
+      total: 1,
+      limit: 25,
+      offset: 0,
+    });
+    const updateSpy = vi
+      .spyOn(patientApi, "updatePatient")
+      .mockResolvedValueOnce({
+        id: 1,
+        full_name: "Shared Patient Updated",
+        phone: "+91 98765 43210",
+      })
+      .mockRejectedValueOnce({
+        status: 409,
+        code: "SHARED_PHONE_CONFIRMATION_REQUIRED",
+        candidates: [{ id: 2, full_name: "Other Family" }],
+        message: "Phone already belongs to another patient.",
+      });
+
+    renderClinicRoute(<PatientsPage />);
+    expect(await screen.findByText("Shared Patient")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    fireEvent.change(screen.getByLabelText(/Full name/i), {
+      target: { value: "Shared Patient Updated" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/i }));
+
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+    const firstPayload = updateSpy.mock.calls[0][2];
+    expect(firstPayload).not.toHaveProperty("phone");
+    expect(firstPayload).not.toHaveProperty("allow_shared_phone_create");
+
+    // Changing phone as doctor triggers 409 and shows role guidance instead of checkbox
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    fireEvent.change(screen.getByLabelText(/Phone number/i), {
+      target: { value: "+91 99999 88888" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/i }));
+
+    expect(
+      await screen.findByText(
+        /Only clinic owners, admins, or receptionists can assign a shared family phone/i
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Confirm sharing this phone with existing family member/i)
+    ).toBeNull();
+  });
+
+  it("exposes default_country_code selector on ClinicSelectPage and SettingsPage", async () => {
+    seedAuthenticatedClinic({ role: "owner" });
+    vi.spyOn(integrationApi, "getClinicIntegrations").mockResolvedValue({
+      api_keys: [],
+      webhook: { webhook_enabled: false, webhook_url: null, webhook_secret_configured: false },
+    });
+    const updateClinicSpy = vi
+      .spyOn(clinicApi, "updateClinic")
+      .mockResolvedValue({ id: 5, default_country_code: "IN" });
+
+    const { unmount } = renderClinicRoute(<ClinicSelectPage />);
+    expect(
+      await screen.findByLabelText(/Default phone country code/i)
+    ).toBeInTheDocument();
+    unmount();
+
+    renderClinicRoute(<SettingsPage />);
+    expect(await screen.findByText("Clinic profile")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Default phone country code/i), {
+      target: { value: "IN" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save clinic details/i }));
+
+    await waitFor(() => expect(updateClinicSpy).toHaveBeenCalled());
+    expect(updateClinicSpy).toHaveBeenCalledWith(
+      5,
+      expect.objectContaining({ default_country_code: "IN" })
+    );
+  });
+
+  it("supports searchable patient selection in AppointmentFormModal beyond 100 patients and renders patient_name fallback", async () => {
+    seedAuthenticatedClinic({ role: "receptionist" });
+    vi.spyOn(doctorApi, "listDoctors").mockResolvedValue([
+      {
+        id: 301,
+        clinic_membership_id: 999,
+        specialty: "General Medicine",
+        consultation_duration_minutes: 30,
+        user: { full_name: "Dr. Aditi Rao" },
+      },
+    ]);
+    const futureStart = new Date(Date.now() + 3600 * 1000).toISOString();
+    const futureEnd = new Date(Date.now() + 5400 * 1000).toISOString();
+    vi.spyOn(appointmentApi, "listAppointments").mockResolvedValue({
+      items: [
+        {
+          id: 99,
+          clinic_id: 5,
+          patient_id: 250,
+          patient_name: "Patient Beyond 100",
+          doctor_id: 301,
+          doctor_name: "Dr. Aditi Rao",
+          starts_at: futureStart,
+          ends_at: futureEnd,
+          status: "booked",
+          source: "dashboard",
+          fee_amount: "300.00",
+          payment_status: "unpaid",
+          payment_mode: "none",
+        },
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+    const searchSpy = vi
+      .spyOn(patientApi, "searchPatients")
+      .mockImplementation(async (_cid, params = {}) => {
+        if (params.q === "Deepak") {
+          return {
+            items: [{ id: 251, full_name: "Deepak Kumar", phone: "+91 98111 00251" }],
+            total: 1,
+            limit: 25,
+            offset: 0,
+          };
+        }
+        return {
+          items: [{ id: 1, full_name: "Initial Patient", phone: "+91 98111 00001" }],
+          total: 251,
+          limit: 25,
+          offset: 0,
+        };
+      });
+
+    renderClinicRoute(<AppointmentsPage />);
+    expect(await screen.findByText("Patient Beyond 100")).toBeInTheDocument();
+
+    // Open appointment detail modal for patient #250 not in initial directory -> renders patient_name
+    fireEvent.click(screen.getByRole("button", { name: /^Manage$/i }));
+    expect(screen.getAllByText("Patient Beyond 100").length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole("button", { name: /^Close$/i }));
+
+    // Open Book appointment modal and search dynamically for patient #251
+    fireEvent.click(screen.getByRole("button", { name: /Book appointment/i }));
+    fireEvent.change(screen.getByLabelText(/^Search patient$/i), {
+      target: { value: "Deepak" },
+    });
+    expect(await screen.findByText(/Deepak Kumar/i)).toBeInTheDocument();
+    expect(searchSpy).toHaveBeenCalledWith(
+      5,
+      expect.objectContaining({ q: "Deepak", limit: 25 })
     );
   });
 });

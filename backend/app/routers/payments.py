@@ -20,7 +20,9 @@ from app.services.clinic_membership_service import InactiveClinicError
 from app.services.payment_service import (
     PaymentGatewayConfigurationError,
     PaymentGatewayUpstreamError,
+    PaymentOrderNotFoundError,
     PaymentSignatureError,
+    PaymentWebhookPayloadError,
     create_razorpay_order_for_appointment,
     process_razorpay_webhook_event,
     verify_and_capture_razorpay_payment,
@@ -37,12 +39,16 @@ webhook_payments_router = APIRouter(
 
 
 def _raise_payment_http_error(exc: Exception) -> None:
-    if isinstance(exc, AppointmentNotFoundError):
+    if isinstance(exc, (AppointmentNotFoundError, PaymentOrderNotFoundError)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if isinstance(exc, (InactiveClinicError, AppointmentPermissionError)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     if isinstance(exc, (AppointmentConflictError, AppointmentStateError)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if isinstance(exc, PaymentWebhookPayloadError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
     if isinstance(exc, PaymentSignatureError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     if isinstance(exc, PaymentGatewayConfigurationError):

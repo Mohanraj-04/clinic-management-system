@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalendarClock, Info } from "lucide-react";
 import { createAppointment, updateAppointment } from "../../api/appointments";
+import { searchPatients } from "../../api/patients";
 import { getDoctorAvailability, getDoctorTimeOff } from "../../api/schedules";
 import { Button } from "../ui/Button";
 import { ErrorAlert } from "../ui/Feedback";
@@ -31,6 +32,8 @@ export function AppointmentFormModal({
   const isEditing = Boolean(initialAppointment);
 
   const [patientId, setPatientId] = useState("");
+  const [patientQuery, setPatientQuery] = useState("");
+  const [searchedPatients, setSearchedPatients] = useState(patients);
   const [doctorId, setDoctorId] = useState("");
   const [dateStr, setDateStr] = useState("");
   const [startTime, setStartTime] = useState("10:00");
@@ -72,6 +75,8 @@ export function AppointmentFormModal({
       const firstDoctor = doctors[0];
       const defaultDuration =
         firstDoctor?.consultation_duration_minutes || 30;
+      setPatientQuery("");
+      setSearchedPatients(patients);
       setPatientId(patients[0] ? String(patients[0].id) : "");
       setDoctorId(firstDoctor ? String(firstDoctor.id) : "");
       setDateStr(getTodayInTimeZone(clinicTimezone));
@@ -86,9 +91,37 @@ export function AppointmentFormModal({
   }, [open, initialAppointment?.id, clinicTimezone]);
 
   useEffect(() => {
+    if (!open || isEditing || !clinicId) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      searchPatients(clinicId, {
+        q: patientQuery.trim() || undefined,
+        limit: 25,
+      })
+        .then((res) => {
+          if (!active) return;
+          const items = res?.items || [];
+          setSearchedPatients(items);
+          if (items.length > 0 && !items.some((p) => String(p.id) === String(patientId))) {
+            setPatientId(String(items[0].id));
+          }
+        })
+        .catch(() => {
+          if (active) setSearchedPatients(patients);
+        });
+    }, patientQuery.trim() ? 200 : 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, isEditing, clinicId, patientQuery]);
+
+  useEffect(() => {
     if (!open || isEditing) return;
-    if (!patientId && patients[0]) {
-      setPatientId(String(patients[0].id));
+    if (!patientId && searchedPatients[0]) {
+      setPatientId(String(searchedPatients[0].id));
     }
     if (!doctorId && doctors[0]) {
       setDoctorId(String(doctors[0].id));
@@ -100,7 +133,7 @@ export function AppointmentFormModal({
         if (computed) setEndTime(computed);
       }
     }
-  }, [open, isEditing, patientId, doctorId, patients, doctors, endTouched, startTime]);
+  }, [open, isEditing, patientId, doctorId, searchedPatients, doctors, endTouched, startTime]);
 
   const selectedDoctor = useMemo(
     () => doctors.find((d) => String(d.id) === String(doctorId)) || null,
@@ -340,28 +373,36 @@ export function AppointmentFormModal({
         ) : null}
 
         {!isEditing ? (
-          <Select
-            label="Patient"
-            required
-            value={patientId}
-            onChange={(e) => setPatientId(e.target.value)}
-            hint={
-              patients.length === 0
-                ? "No active patients found. Create a patient first."
-                : undefined
-            }
-          >
-            {patients.length === 0 ? (
-              <option value="">No active patients</option>
-            ) : (
-              patients.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.full_name}
-                  {p.phone ? ` · ${p.phone}` : ""} (#{p.id})
-                </option>
-              ))
-            )}
-          </Select>
+          <div className="space-y-2">
+            <Input
+              label="Search patient"
+              placeholder="Search name, phone, or email..."
+              value={patientQuery}
+              onChange={(e) => setPatientQuery(e.target.value)}
+            />
+            <Select
+              label="Patient"
+              required
+              value={patientId}
+              onChange={(e) => setPatientId(e.target.value)}
+              hint={
+                searchedPatients.length === 0
+                  ? "No matching active patients found."
+                  : "Showing up to 25 matching patients; refine search above to narrow results."
+              }
+            >
+              {searchedPatients.length === 0 ? (
+                <option value="">No active patients</option>
+              ) : (
+                searchedPatients.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.full_name}
+                    {p.phone ? ` · ${p.phone}` : ""} (#{p.id})
+                  </option>
+                ))
+              )}
+            </Select>
+          </div>
         ) : null}
 
         <Select

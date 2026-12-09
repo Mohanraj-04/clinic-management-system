@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.appointment import Appointment, AppointmentStatus, PaymentMode, PaymentStatus
+from app.models.clinic import Clinic
 from app.models.clinic_membership import ClinicMembership, ClinicRole
 from app.models.payment_order import PaymentOrder, PaymentOrderStatus, PaymentWebhookEvent
 from app.services.appointment_service import (
@@ -44,6 +45,14 @@ class PaymentGatewayUpstreamError(Exception):
 
 class PaymentSignatureError(Exception):
     """Raised when Razorpay payment or webhook HMAC-SHA256 verification fails."""
+
+
+class PaymentOrderNotFoundError(Exception):
+    """Raised when a Razorpay payment order does not exist for the appointment."""
+
+
+class PaymentWebhookPayloadError(Exception):
+    """Raised when a signed Razorpay webhook body cannot be decoded as valid JSON."""
 
 
 def _require_razorpay_test_credentials() -> tuple[str, str]:
@@ -109,13 +118,18 @@ def create_razorpay_order_for_appointment(
     clinic_id = actor_membership.clinic_id
     actor_user_id = actor_membership.user_id
 
-    def _validate_and_create_remote() -> tuple[int, str, str, int]:
-        appointment, _, _, _ = _lock_appointment_with_doctors(
-            db,
-            clinic_id=clinic_id,
-            appointment_id=appointment_id,
-            require_usable_target=False,
+    def _prepare_and_check_existing() -> tuple[Decimal, int, str, PaymentOrder | None]:
+        clinic = db.get(Clinic, clinic_id)
+        if clinic is None or not clinic.is_active:
+            raise AppointmentStateError("Active clinic not found.")
+        appointment = db.scalar(
+            select(Appointment).where(
+                Appointment.id == appointment_id,
+                Appointment.clinic_id == clinic_id,
+            )
         )
+        if appointment is None:
+            raise AppointmentNotFoundError()
         if AppointmentStatus(appointment.status) in (
             AppointmentStatus.CANCELLED,
             AppointmentStatus.NO_SHOW,
@@ -138,52 +152,103 @@ def create_razorpay_order_for_appointment(
 
         amount_paise = int((fee * 100).to_integral_value(rounding=ROUND_HALF_UP))
         receipt = f"vx_c{clinic_id}_a{appointment_id}"[:40]
+        existing_open = db.scalar(
+            select(PaymentOrder)
+            .where(
+                PaymentOrder.clinic_id == clinic_id,
+                PaymentOrder.appointment_id == appointment.id,
+                PaymentOrder.status == PaymentOrderStatus.CREATED.value,
+                PaymentOrder.amount_paise == amount_paise,
+                PaymentOrder.currency == "INR",
+            )
+            .order_by(PaymentOrder.id.desc())
+        )
+        return fee, amount_paise, receipt, existing_open
+
+    try:
+        fee, amount_paise, receipt, existing_open = _prepare_and_check_existing()
+        if existing_open is not None:
+            db.refresh(existing_open)
+            db.expunge(existing_open)
+            return existing_open, key_id
+    finally:
+        # Never keep a DB transaction or row lock open across external Razorpay HTTP I/O.
+        db.rollback()
+
+    client_kwargs: dict[str, Any] = {"timeout": 10.0}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    url = f"{settings.razorpay_api_base_url.rstrip('/')}/orders"
+    try:
+        with httpx.Client(**client_kwargs) as client:
+            response = client.post(
+                url,
+                auth=(key_id, key_secret),
+                json={
+                    "amount": amount_paise,
+                    "currency": "INR",
+                    "receipt": receipt,
+                    "notes": {
+                        "clinic_id": str(clinic_id),
+                        "appointment_id": str(appointment_id),
+                    },
+                },
+            )
+    except httpx.HTTPError as exc:
+        raise PaymentGatewayUpstreamError(
+            f"Razorpay Orders API request failed ({type(exc).__name__})."
+        ) from exc
+
+    if response.status_code < 200 or response.status_code >= 300:
+        raise PaymentGatewayUpstreamError(
+            f"Razorpay Orders API returned HTTP {response.status_code}."
+        )
+
+    data = response.json()
+    order_id = str(data.get("id") or "").strip()
+    if not order_id:
+        raise PaymentGatewayUpstreamError("Razorpay Orders API response omitted order id.")
+
+    def _persist() -> PaymentOrder:
+        appointment, _, _, _ = _lock_appointment_with_doctors(
+            db,
+            clinic_id=clinic_id,
+            appointment_id=appointment_id,
+            require_usable_target=False,
+        )
+        if AppointmentStatus(appointment.status) in (
+            AppointmentStatus.CANCELLED,
+            AppointmentStatus.NO_SHOW,
+        ):
+            raise AppointmentStateError(
+                "Cannot create a payment order for a cancelled or no-show appointment."
+            )
+        if PaymentStatus(appointment.payment_status) == PaymentStatus.PAID:
+            raise AppointmentConflictError("Appointment fee has already been paid.")
+
+        existing_under_lock = db.scalar(
+            select(PaymentOrder)
+            .where(
+                PaymentOrder.clinic_id == clinic_id,
+                PaymentOrder.appointment_id == appointment.id,
+                PaymentOrder.status == PaymentOrderStatus.CREATED.value,
+                PaymentOrder.amount_paise == amount_paise,
+                PaymentOrder.currency == "INR",
+            )
+            .order_by(PaymentOrder.id.desc())
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        )
+        if existing_under_lock is not None:
+            return existing_under_lock
+
         if fee_amount_override is not None:
             appointment.fee_amount = fee
-            db.flush()
 
-        client_kwargs: dict[str, Any] = {"timeout": 10.0}
-        if transport is not None:
-            client_kwargs["transport"] = transport
-
-        url = f"{settings.razorpay_api_base_url.rstrip('/')}/orders"
-        try:
-            with httpx.Client(**client_kwargs) as client:
-                response = client.post(
-                    url,
-                    auth=(key_id, key_secret),
-                    json={
-                        "amount": amount_paise,
-                        "currency": "INR",
-                        "receipt": receipt,
-                        "notes": {
-                            "clinic_id": str(clinic_id),
-                            "appointment_id": str(appointment_id),
-                        },
-                    },
-                )
-        except httpx.HTTPError as exc:
-            raise PaymentGatewayUpstreamError(
-                f"Razorpay Orders API request failed ({type(exc).__name__})."
-            ) from exc
-
-        if response.status_code < 200 or response.status_code >= 300:
-            raise PaymentGatewayUpstreamError(
-                f"Razorpay Orders API returned HTTP {response.status_code}."
-            )
-
-        data = response.json()
-        order_id = str(data.get("id") or "").strip()
-        if not order_id:
-            raise PaymentGatewayUpstreamError("Razorpay Orders API response omitted order id.")
-
-        return amount_paise, order_id, receipt, appointment.id
-
-    def _run() -> PaymentOrder:
-        amount_paise, order_id, receipt, appt_id = _validate_and_create_remote()
         order = PaymentOrder(
             clinic_id=clinic_id,
-            appointment_id=appt_id,
+            appointment_id=appointment.id,
             provider="razorpay",
             provider_order_id=order_id,
             amount_paise=amount_paise,
@@ -197,7 +262,7 @@ def create_razorpay_order_for_appointment(
         db.refresh(order)
         return order
 
-    order = _execute_locked_write(db, _run)
+    order = _execute_locked_write(db, _persist)
     return order, key_id
 
 
@@ -242,13 +307,17 @@ def verify_and_capture_razorpay_payment(
             .with_for_update()
         )
         if order is None:
-            raise AppointmentNotFoundError("Payment order not found for this appointment.")
+            raise PaymentOrderNotFoundError("Payment order not found for this appointment.")
 
         if (
             order.status == PaymentOrderStatus.PAID.value
             and order.provider_payment_id == razorpay_payment_id
         ):
             return appointment
+        if order.status == PaymentOrderStatus.PAID.value:
+            raise AppointmentConflictError("Payment order has already been paid.")
+        if PaymentStatus(appointment.payment_status) == PaymentStatus.PAID:
+            raise AppointmentConflictError("Appointment fee has already been paid.")
 
         if AppointmentStatus(appointment.status) in (
             AppointmentStatus.CANCELLED,
@@ -297,7 +366,12 @@ def process_razorpay_webhook_event(
     ):
         raise PaymentSignatureError("Invalid Razorpay webhook signature.")
 
-    payload = json.loads(raw_body.decode("utf-8"))
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PaymentWebhookPayloadError("Malformed Razorpay webhook JSON payload.") from exc
+    if not isinstance(payload, dict):
+        raise PaymentWebhookPayloadError("Razorpay webhook payload must be a JSON object.")
     payload_sha256 = hashlib.sha256(raw_body).hexdigest()
     event_type = str(payload.get("event") or "unknown")
     event_id = (event_id_header or "").strip() or f"sha256_{payload_sha256}"
@@ -369,24 +443,36 @@ def process_razorpay_webhook_event(
             db.rollback()
             return {"status": "duplicate_ignored", "event_id": event_id}
 
+        already_paid_conflict = False
         if order is not None and event_type in ("payment.captured", "order.paid"):
-            now_utc = datetime.now(timezone.utc)
-            order.status = PaymentOrderStatus.PAID.value
-            if provider_payment_id:
-                order.provider_payment_id = provider_payment_id
-            order.verified_at = now_utc
-            order.failure_reason = None
-            if (
+            same_paid_order = order.status == PaymentOrderStatus.PAID.value and (
+                not provider_payment_id or order.provider_payment_id == provider_payment_id
+            )
+            appt_already_paid_elsewhere = (
                 appointment is not None
-                and appointment.status
-                not in (AppointmentStatus.CANCELLED.value, AppointmentStatus.NO_SHOW.value)
-            ):
-                appointment.fee_amount = (
-                    Decimal(order.amount_paise) / Decimal("100")
-                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                appointment.payment_status = PaymentStatus.PAID.value
-                appointment.payment_mode = PaymentMode.RAZORPAY.value
-                appointment.payment_collected_at = now_utc
+                and PaymentStatus(appointment.payment_status) == PaymentStatus.PAID
+                and not same_paid_order
+            )
+            if appt_already_paid_elsewhere:
+                already_paid_conflict = True
+            else:
+                now_utc = datetime.now(timezone.utc)
+                order.status = PaymentOrderStatus.PAID.value
+                if provider_payment_id:
+                    order.provider_payment_id = provider_payment_id
+                order.verified_at = now_utc
+                order.failure_reason = None
+                if (
+                    appointment is not None
+                    and appointment.status
+                    not in (AppointmentStatus.CANCELLED.value, AppointmentStatus.NO_SHOW.value)
+                ):
+                    appointment.fee_amount = (
+                        Decimal(order.amount_paise) / Decimal("100")
+                    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    appointment.payment_status = PaymentStatus.PAID.value
+                    appointment.payment_mode = PaymentMode.RAZORPAY.value
+                    appointment.payment_collected_at = now_utc
         elif order is not None and event_type == "payment.failed":
             if order.status != PaymentOrderStatus.PAID.value:
                 order.status = PaymentOrderStatus.FAILED.value
@@ -398,6 +484,12 @@ def process_razorpay_webhook_event(
                 order.failure_reason = str(reason)[:255]
 
         db.commit()
+        if already_paid_conflict:
+            return {
+                "status": "already_paid_ignored",
+                "event_id": event_id,
+                "event": event_type,
+            }
         return {"status": "processed", "event_id": event_id, "event": event_type}
 
     return _execute_locked_write(db, _run)

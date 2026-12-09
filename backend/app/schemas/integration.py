@@ -7,7 +7,7 @@ from app.models.api_key import ApiKey, ApiKeyScope
 from app.models.appointment import AppointmentStatus, PaymentMode, PaymentStatus
 from app.models.clinic import Clinic
 from app.models.patient import Patient
-from app.schemas.appointment import UtcAwareDatetime
+from app.schemas.appointment import FeeDecimal, UtcAwareDatetime
 from app.schemas.patient import PatientName, PatientPhone
 
 
@@ -154,9 +154,6 @@ class IntegrationPatientLookupResponse(BaseModel):
 
 
 class IntegrationDoctorAvailabilityResponse(BaseModel):
-    """Clinic-scoped multi-candidate phone lookup response for integrations."""
-
-    matches: list[IntegrationPatientResponse]
     """Doctor availability summary & optional computed slots for integrations."""
 
     doctor_id: int
@@ -172,14 +169,28 @@ class IntegrationDoctorAvailabilityResponse(BaseModel):
 class IntegrationAppointmentCreateRequest(BaseModel):
     """Idempotent WhatsApp/n8n appointment booking payload."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "patient_id": 1,
+                    "doctor_id": 1,
+                    "starts_at": "2027-01-04T04:30:00Z",
+                    "ends_at": "2027-01-04T05:00:00Z",
+                    "reason": "WhatsApp follow-up consultation",
+                    "fee_amount": "500.00",
+                }
+            ]
+        },
+    )
 
     patient_id: int = Field(..., gt=0)
     doctor_id: int = Field(..., gt=0)
     starts_at: UtcAwareDatetime
     ends_at: UtcAwareDatetime
     reason: str | None = Field(default=None, max_length=500)
-    fee_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    fee_amount: FeeDecimal = Decimal("0.00")
 
     @model_validator(mode="after")
     def _validate_times(self) -> "IntegrationAppointmentCreateRequest":

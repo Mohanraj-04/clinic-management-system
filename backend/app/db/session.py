@@ -35,7 +35,7 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def check_db_connection() -> tuple[bool, str]:
-    """Safely verify MySQL connectivity without exposing credentials."""
+    """Safely verify database connectivity without exposing credentials."""
     has_config = getattr(
         settings,
         "has_database_config",

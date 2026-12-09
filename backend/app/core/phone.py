@@ -121,3 +121,36 @@ def phones_match(a: NormalizedPhone | None, b: NormalizedPhone | None) -> bool:
     if a.phone_e164 is None and b.phone_e164 is None:
         return bool(a.phone_digits) and a.phone_digits == b.phone_digits
     return False
+
+
+def build_phone_search_digit_prefixes(
+    raw_query: str,
+    default_country_code: str | None = None,
+) -> tuple[list[str], list[str]]:
+    """Build indexed LIKE prefixes for both raw digits and clinic country-prefixed national numbers."""
+    trimmed = (raw_query or "").strip()
+    digits = extract_ascii_digits(trimmed)
+    if not digits:
+        return [], []
+
+    digit_prefixes: list[str] = [digits]
+    e164_prefixes: list[str] = []
+
+    if trimmed.startswith("+"):
+        e164_prefixes.append(f"+{digits}")
+        return e164_prefixes, digit_prefixes
+
+    region = (default_country_code or "").strip().upper()
+    rule = _COUNTRY_CALLING_RULES.get(region)
+    if rule is not None:
+        cc, _, trunk = rule
+        prefixed = f"{cc}{digits}"
+        if prefixed not in digit_prefixes:
+            digit_prefixes.append(prefixed)
+        if trunk and digits.startswith(trunk) and len(digits) > len(trunk):
+            stripped_national = digits[len(trunk) :]
+            trunk_prefixed = f"{cc}{stripped_national}"
+            if trunk_prefixed not in digit_prefixes:
+                digit_prefixes.append(trunk_prefixed)
+
+    return e164_prefixes, digit_prefixes

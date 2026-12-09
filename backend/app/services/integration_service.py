@@ -75,6 +75,15 @@ def _derive_fernet_key() -> bytes:
             )
         seed = f"valoxis-dev-webhook:{settings.jwt_secret_key}".encode("utf-8")
         return base64.urlsafe_b64encode(hashlib.sha256(seed).digest())
+    if settings.is_production:
+        lowered = configured.lower()
+        if len(configured.encode("utf-8")) < 32 or any(
+            marker in lowered
+            for marker in ("replace-with", "changeme", "generate-", "placeholder", "example")
+        ):
+            raise WebhookConfigurationError(
+                "INTEGRATION_ENCRYPTION_KEY must be a non-placeholder secret of at least 32 bytes in production."
+            )
 
     digest = hashlib.sha256(configured.encode("utf-8")).digest()
     return base64.urlsafe_b64encode(digest)

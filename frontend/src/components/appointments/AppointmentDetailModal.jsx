@@ -188,7 +188,9 @@ export function AppointmentDetailModal({
             <div>
               <dt className="text-xs text-slate-500">Patient</dt>
               <dd className="font-medium text-slate-900 mt-0.5">
-                {patient?.full_name || `Patient #${appointment.patient_id}`}
+                {patient?.full_name ||
+                  appointment.patient_name ||
+                  `Patient #${appointment.patient_id}`}
               </dd>
               {patient?.phone || patient?.email ? (
                 <dd className="text-xs text-slate-500">
@@ -200,6 +202,7 @@ export function AppointmentDetailModal({
               <dt className="text-xs text-slate-500">Doctor</dt>
               <dd className="font-medium text-slate-900 mt-0.5">
                 {resolvedDoctor?.user?.full_name ||
+                  appointment.doctor_name ||
                   `Doctor #${appointment.doctor_id}`}
               </dd>
               {resolvedDoctor ? (

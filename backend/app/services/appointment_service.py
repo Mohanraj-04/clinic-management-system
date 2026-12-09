@@ -1203,6 +1203,16 @@ def collect_appointment_payment(
                 f"Cannot collect payment for an appointment with status '{current_status.value}'."
             )
 
+        if PaymentStatus(appointment.payment_status) == PaymentStatus.PAID:
+            same_mode = PaymentMode(appointment.payment_mode) == payload.payment_mode
+            same_fee = (
+                payload.fee_amount is None
+                or Decimal(appointment.fee_amount) == payload.fee_amount
+            )
+            if same_mode and same_fee:
+                return appointment
+            raise AppointmentConflictError("Appointment fee has already been paid.")
+
         if payload.fee_amount is not None:
             appointment.fee_amount = payload.fee_amount
         appointment.payment_status = PaymentStatus.PAID.value

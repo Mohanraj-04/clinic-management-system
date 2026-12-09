@@ -13,7 +13,7 @@ import { RoleBadge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
 import { EmptyState, ErrorAlert, LoadingState } from "../components/ui/Feedback";
-import { Input, Textarea } from "../components/ui/FormFields";
+import { Input, Select, Textarea } from "../components/ui/FormFields";
 import { useAuth } from "../context/AuthContext";
 import { useClinic } from "../context/ClinicContext";
 import { useToast } from "../context/ToastContext";
@@ -73,6 +73,7 @@ export function ClinicSelectPage() {
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
   const [timezone, setTimezone] = useState("Asia/Kolkata");
+  const [defaultCountryCode, setDefaultCountryCode] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
@@ -142,6 +143,7 @@ export function ClinicSelectPage() {
         name: name.trim(),
         slug: slug.trim().toLowerCase(),
         timezone: timezone.trim(),
+        default_country_code: defaultCountryCode || null,
         email: email.trim() || null,
         phone: phone.trim() || null,
         address: address.trim() || null,
@@ -445,6 +447,24 @@ export function ClinicSelectPage() {
                     </p>
                   )}
                 </div>
+
+                <Select
+                  label="Default phone country code"
+                  value={defaultCountryCode}
+                  onChange={(e) => setDefaultCountryCode(e.target.value)}
+                  error={createErrors.default_country_code}
+                  hint="Optional ISO code for normalizing national 10-digit phones (leave blank to require +country code)."
+                >
+                  <option value="">None (require +country code)</option>
+                  <option value="IN">IN — India (+91)</option>
+                  <option value="US">US — United States (+1)</option>
+                  <option value="CA">CA — Canada (+1)</option>
+                  <option value="GB">GB — United Kingdom (+44)</option>
+                  <option value="SG">SG — Singapore (+65)</option>
+                  <option value="AE">AE — UAE (+971)</option>
+                  <option value="AU">AU — Australia (+61)</option>
+                  <option value="DE">DE — Germany (+49)</option>
+                </Select>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Input

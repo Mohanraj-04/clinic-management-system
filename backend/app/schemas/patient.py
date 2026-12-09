@@ -77,7 +77,20 @@ PatientDOB = Annotated[date, AfterValidator(_validate_date_of_birth)]
 class PatientCreateRequest(BaseModel):
     """Input payload for registering a patient within a clinic."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "full_name": "Aarav Kulkarni",
+                    "email": "aarav.kulkarni@patient-demo.example",
+                    "phone": "+91 98000 00101",
+                    "date_of_birth": "1988-03-14",
+                    "allow_shared_phone_create": False,
+                }
+            ]
+        },
+    )
 
     full_name: PatientName
     email: OptionalPatientEmail = None

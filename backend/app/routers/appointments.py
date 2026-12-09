@@ -412,6 +412,7 @@ def cancel_appointment_endpoint(
             webhook_out=webhook_jobs,
         )
     except (
+        AppointmentConflictError,
         AppointmentNotFoundError,
         AppointmentPermissionError,
         InactiveClinicError,
@@ -446,6 +447,7 @@ def update_appointment_status_endpoint(
             webhook_out=webhook_jobs,
         )
     except (
+        AppointmentConflictError,
         AppointmentNotFoundError,
         AppointmentPermissionError,
         InactiveClinicError,
@@ -475,6 +477,7 @@ def _transition_queue_action(
             webhook_out=webhook_jobs,
         )
     except (
+        AppointmentConflictError,
         AppointmentNotFoundError,
         AppointmentPermissionError,
         InactiveClinicError,
@@ -575,6 +578,7 @@ def collect_payment_endpoint(
             payload=payload,
         )
     except (
+        AppointmentConflictError,
         AppointmentNotFoundError,
         AppointmentPermissionError,
         InactiveClinicError,

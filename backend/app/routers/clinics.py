@@ -48,6 +48,7 @@ def list_my_clinics(
             phone=membership.clinic.phone,
             address=membership.clinic.address,
             timezone=membership.clinic.timezone,
+            default_country_code=membership.clinic.default_country_code,
             is_active=membership.clinic.is_active,
             created_at=membership.clinic.created_at,
             updated_at=membership.clinic.updated_at,

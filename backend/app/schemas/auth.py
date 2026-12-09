@@ -6,7 +6,17 @@ from app.schemas.user import normalize_email
 class UserLoginRequest(BaseModel):
     """Input payload for authenticating an existing user account."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "email": "elena.rostova@valoxis-demo.example",
+                    "password": "DemoPassword123!",
+                }
+            ]
+        },
+    )
 
     email: EmailStr = Field(..., max_length=255)
     password: str = Field(..., min_length=1, max_length=128)

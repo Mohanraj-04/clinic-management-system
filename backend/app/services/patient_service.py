@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.phone import (
     NormalizedPhone,
+    build_phone_search_digit_prefixes,
     extract_ascii_digits,
     normalize_phone,
 )
@@ -215,13 +216,21 @@ def list_patients_paginated(
     if cleaned_q:
         escaped = _escape_like_pattern(cleaned_q)
         digits = extract_ascii_digits(cleaned_q)
+        default_country_code = db.scalar(
+            select(Clinic.default_country_code).where(Clinic.id == clinic_id)
+        )
+        e164_prefixes, digit_prefixes = build_phone_search_digit_prefixes(
+            cleaned_q,
+            default_country_code,
+        )
         if digits and cleaned_q.lstrip("+").replace(" ", "").replace("-", "").isdigit():
-            digit_pattern = f"{digits}%"
-            phone_filters = [Patient.phone_digits.like(digit_pattern, escape="\\")]
-            if cleaned_q.startswith("+"):
-                phone_filters.append(
-                    Patient.phone_e164.like(f"+{digits}%", escape="\\")
-                )
+            phone_filters = [
+                Patient.phone_digits.like(f"{prefix}%", escape="\\")
+                for prefix in digit_prefixes
+            ] + [
+                Patient.phone_e164.like(f"{prefix}%", escape="\\")
+                for prefix in e164_prefixes
+            ]
             filters.append(or_(*phone_filters))
         else:
             name_pattern = f"{escaped}%"
@@ -230,8 +239,9 @@ def list_patients_paginated(
                 Patient.email.ilike(name_pattern, escape="\\"),
             ]
             if len(digits) >= 3:
-                sub_clauses.append(
-                    Patient.phone_digits.like(f"{digits}%", escape="\\")
+                sub_clauses.extend(
+                    Patient.phone_digits.like(f"{prefix}%", escape="\\")
+                    for prefix in digit_prefixes
                 )
             filters.append(or_(*sub_clauses))
 
@@ -431,8 +441,11 @@ def update_patient(
             if actual_old_key != discovered_old_key:
                 raise _StalePatientPhoneError()
 
+            identity_changed = (
+                new_key != actual_old_key and updates["phone"] != patient.phone
+            )
             shared_matches: list[Patient] = []
-            if new_norm is not None and new_norm.phone_key:
+            if identity_changed and new_norm is not None and new_norm.phone_key:
                 shared_matches = list_active_patients_by_phone(
                     db,
                     clinic_id=clinic_id,

@@ -78,11 +78,41 @@ class _PayloadTooLargeError(Exception):
     """Internal sentinel raised when streamed request body exceeds limit."""
 
 
+_OPENAPI_DESCRIPTION = """
+**Valoxis Clinic OS** is a multi-tenant B2B outpatient clinic operations backend built with FastAPI, SQLAlchemy 2, Alembic, and Pytest.
+
+### Authentication Modes
+1. **Staff & User Routes (JWT Bearer)**: Register via `POST /api/v1/auth/register` or sign in via `POST /api/v1/auth/login`, then click **Authorize** and paste your `access_token` (`Bearer <token>`).
+2. **External Automation / n8n Routes (`X-Clinic-API-Key`)**: Manage clinic-scoped `vx_live_*` API keys under `/api/v1/clinics/{clinic_id}/api-keys`, then authorize external calls under `/api/v1/integrations/*` using the `X-Clinic-API-Key` header and an `Idempotency-Key` header for booking retries.
+
+### Portfolio & Safety Notice
+- All Razorpay endpoints operate strictly in **TEST MODE (`rzp_test_*`)** (`rzp_live_*` keys are blocked).
+- Demo seed accounts use strictly fictional `.example` identities (`python -m app.seed_demo --confirm-demo`).
+""".strip()
+
+_OPENAPI_TAGS = [
+    {"name": "Health", "description": "API liveness and configured database connectivity checks."},
+    {"name": "Auth", "description": "User registration, Argon2 credential verification, JWT login, and profile lookup."},
+    {"name": "Clinics", "description": "Multi-tenant clinic creation, timezone & country-code configuration, and soft deactivation."},
+    {"name": "Clinic Members", "description": "Clinic-scoped staff memberships and RBAC role management (`owner`, `admin`, `doctor`, `receptionist`)."},
+    {"name": "Patients", "description": "Clinic-scoped patient directory, phone normalization, shared-family phone locks, and indexed prefix search."},
+    {"name": "Doctors", "description": "Clinic doctor profiles and consultation duration configuration."},
+    {"name": "Doctor Availability", "description": "Weekly clinic-local working hours and time-off management."},
+    {"name": "Appointments", "description": "Concurrent-safe booking, OPD walk-ins, atomic queue token allocation, state transitions, and fee collection."},
+    {"name": "Payments", "description": "Razorpay TEST MODE order creation, Checkout signature verification, and raw-body webhook reconciliation."},
+    {"name": "Clinic Integrations", "description": "Clinic-scoped API key lifecycle (`vx_live_*`) and encrypted outbound HMAC webhook management."},
+    {"name": "External Integrations", "description": "n8n / WhatsApp-ready endpoints secured by `X-Clinic-API-Key` and `Idempotency-Key`."},
+]
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     expose_docs = not settings.is_production or settings.enable_api_docs_in_prod
     application = FastAPI(
         title=settings.app_name,
+        description=_OPENAPI_DESCRIPTION,
+        openapi_tags=_OPENAPI_TAGS,
+        swagger_ui_parameters={"persistAuthorization": True},
         debug=settings.app_debug,
         version="0.1.0",
         docs_url="/docs" if expose_docs else None,

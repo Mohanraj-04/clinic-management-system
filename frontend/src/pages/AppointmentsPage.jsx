@@ -55,6 +55,7 @@ export function AppointmentsPage() {
   );
   const [doctorFilter, setDoctorFilter] = useState("");
   const [patientFilter, setPatientFilter] = useState("");
+  const [patientFilterQuery, setPatientFilterQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [offset, setOffset] = useState(0);
 
@@ -86,7 +87,7 @@ export function AppointmentsPage() {
     setDirectoryReady(false);
     try {
       const [patientsRes, doctorsData] = await Promise.all([
-        searchPatients(clinicId, { limit: 100 }),
+        searchPatients(clinicId, { limit: 25 }),
         listDoctors(clinicId),
       ]);
       setPatients(patientsRes?.items || []);
@@ -123,6 +124,25 @@ export function AppointmentsPage() {
   useEffect(() => {
     loadDirectory();
   }, [loadDirectory]);
+
+  useEffect(() => {
+    if (!clinicId || !patientFilterQuery.trim()) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      searchPatients(clinicId, {
+        q: patientFilterQuery.trim(),
+        limit: 25,
+      })
+        .then((res) => {
+          if (active) setPatients(res?.items || []);
+        })
+        .catch(() => {});
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [clinicId, patientFilterQuery]);
 
   useEffect(() => {
     loadAppointments();
@@ -245,6 +265,14 @@ export function AppointmentsPage() {
             >
               Patient
             </label>
+            <input
+              type="search"
+              aria-label="Search patient filter"
+              placeholder="Find patient..."
+              value={patientFilterQuery}
+              onChange={(e) => setPatientFilterQuery(e.target.value)}
+              className="w-full h-8 px-2.5 mb-1 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+            />
             <select
               id="filter-appt-patient"
               value={patientFilter}

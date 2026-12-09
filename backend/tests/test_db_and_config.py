@@ -185,3 +185,36 @@ def test_production_settings_reject_unsafe_defaults() -> None:
 
     with pytest.raises(ValueError, match="wildcard"):
         Settings(**{**valid_prod_kwargs, "cors_allowed_origins": "*"})
+
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(
+            **{
+                **valid_prod_kwargs,
+                "jwt_secret_key": "generate-a-cryptographically-random-secret-at-least-48-chars",
+            }
+        )
+
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(
+            **{
+                **valid_prod_kwargs,
+                "jwt_secret_key": "placeholder-secret-value-at-least-32-bytes-long",
+            }
+        )
+
+    with pytest.raises(ValueError, match="INTEGRATION_ENCRYPTION_KEY"):
+        Settings(
+            **{
+                **valid_prod_kwargs,
+                "webhook_encryption_enabled": True,
+                "integration_encryption_key": "",
+            }
+        )
+
+    with pytest.raises(ValueError, match="INTEGRATION_ENCRYPTION_KEY"):
+        Settings(
+            **{
+                **valid_prod_kwargs,
+                "integration_encryption_key": "generate-a-cryptographically-random-encryption-key",
+            }
+        )

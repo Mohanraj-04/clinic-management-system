@@ -70,7 +70,24 @@ def _validate_payment_consistency(
 class AppointmentCreateRequest(BaseModel):
     """Input payload for scheduling a new appointment within a clinic."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "patient_id": 1,
+                    "doctor_id": 1,
+                    "starts_at": "2027-01-04T04:30:00Z",
+                    "ends_at": "2027-01-04T05:00:00Z",
+                    "reason": "Annual wellness examination",
+                    "source": "dashboard",
+                    "fee_amount": "500.00",
+                    "payment_status": "unpaid",
+                    "payment_mode": "none",
+                }
+            ]
+        },
+    )
 
     patient_id: int = Field(..., gt=0)
     doctor_id: int = Field(..., gt=0)

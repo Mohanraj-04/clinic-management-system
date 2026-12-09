@@ -117,7 +117,22 @@ OptionalCountryCode = Annotated[
 class ClinicCreateRequest(BaseModel):
     """Input payload for creating a new clinic."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "name": "Oakridge Family Health",
+                    "slug": "valoxis-oakridge",
+                    "email": "frontdesk@oakridge-demo.example",
+                    "phone": "+91 80 5550 0100",
+                    "address": "42 Maple Crescent, Bengaluru 560038",
+                    "timezone": "Asia/Kolkata",
+                    "default_country_code": "IN",
+                }
+            ]
+        },
+    )
 
     name: ClinicName
     slug: ClinicSlug
