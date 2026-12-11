@@ -188,8 +188,8 @@ Latest verified offline/SQLite local results:
 
 | Check | Command | Observed Result |
 | --- | --- | --- |
-| Backend suite | `cd backend && ./.venv/bin/pytest -v` | **189 passed** (in-memory SQLite + Alembic schema parity; excludes live DB concurrency) |
-| Frontend tests | `cd frontend && npm test` | **5 files / 40 tests passed** (Vitest + RTL) |
+| Backend suite | `cd backend && ./.venv/bin/pytest -v` | **190 passed** (in-memory SQLite + Alembic schema parity; excludes live DB concurrency) |
+| Frontend tests | `cd frontend && npm test` | **5 files / 42 tests passed** (Vitest + RTL) |
 | Frontend lint | `cd frontend && npm run lint` | Passed (0 errors) |
 | Frontend build | `cd frontend && npm run build` | Passed (`frontend/dist/` built via Vite) |
 | Alembic chain | `cd backend && ./.venv/bin/alembic heads` | Single head `f9a23d5e1b7c` |

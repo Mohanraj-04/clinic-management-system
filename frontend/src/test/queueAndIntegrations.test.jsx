@@ -10,6 +10,8 @@ import * as patientApi from "../api/patients";
 import { AuthProvider } from "../context/AuthContext";
 import { ClinicProvider } from "../context/ClinicContext";
 import { ToastProvider } from "../context/ToastContext";
+import { AppointmentDetailModal } from "../components/appointments/AppointmentDetailModal";
+import { WalkInQuickBookModal } from "../components/queue/WalkInQuickBookModal";
 import { LoginPage } from "../pages/LoginPage";
 import { AppointmentsPage } from "../pages/AppointmentsPage";
 import { ClinicSelectPage } from "../pages/ClinicSelectPage";
@@ -793,5 +795,128 @@ describe("Valoxis Clinic OS OPD Queue, Walk-In, Payment & Integrations UI", () =
       5,
       expect.objectContaining({ q: "Deepak", limit: 25 })
     );
+  });
+
+  it("collects payment on unpaid completed appointments from AppointmentDetailModal, rejects blank fee, and hides cancel during in_consultation", async () => {
+    seedAuthenticatedClinic({ role: "receptionist" });
+    const collectSpy = vi
+      .spyOn(appointmentApi, "collectAppointmentPayment")
+      .mockResolvedValue({
+        id: 88,
+        fee_amount: "450.00",
+        payment_status: "paid",
+        payment_mode: "upi",
+      });
+    const onUpdated = vi.fn();
+
+    const completedUnpaid = {
+      id: 88,
+      clinic_id: 5,
+      patient_id: 250,
+      patient_name: "Riya Verma",
+      doctor_id: 301,
+      doctor_name: "Dr. Aditi Rao",
+      starts_at: "2027-02-01T05:00:00Z",
+      ends_at: "2027-02-01T05:30:00Z",
+      status: "completed",
+      source: "dashboard",
+      fee_amount: "450.00",
+      payment_status: "unpaid",
+      payment_mode: "none",
+      created_at: "2027-02-01T04:00:00Z",
+      updated_at: "2027-02-01T04:00:00Z",
+    };
+
+    const { rerender } = renderClinicRoute(
+      <AppointmentDetailModal
+        open
+        appointment={completedUnpaid}
+        onClose={vi.fn()}
+        onUpdated={onUpdated}
+        onOpenReschedule={vi.fn()}
+        patientMap={new Map()}
+        doctorMap={new Map()}
+      />
+    );
+
+    const collectBtn = await screen.findByRole("button", { name: /Collect fee/i });
+    fireEvent.click(collectBtn);
+    expect(await screen.findByText("Record Consultation Payment")).toBeInTheDocument();
+
+    // Clearing fee amount must not silently submit 0.00
+    const feeInput = screen.getByLabelText(/Fee amount/i);
+    fireEvent.change(feeInput, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirm payment/i }));
+    expect(
+      await screen.findByText(/Enter a valid fee amount between 0\.00/i)
+    ).toBeInTheDocument();
+    expect(collectSpy).not.toHaveBeenCalled();
+
+    fireEvent.change(feeInput, { target: { value: "450.00" } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirm payment/i }));
+    await waitFor(() =>
+      expect(collectSpy).toHaveBeenCalledWith(5, 88, {
+        fee_amount: "450.00",
+        payment_mode: "upi",
+      })
+    );
+    expect(onUpdated).toHaveBeenCalled();
+
+    // During in_consultation, Cancel appointment must stay hidden to match backend 409 rules
+    rerender(
+      <MemoryRouter>
+        <ToastProvider>
+          <AuthProvider>
+            <ClinicProvider>
+              <Routes>
+                <Route
+                  path="*"
+                  element={
+                    <AppointmentDetailModal
+                      open
+                      appointment={{ ...completedUnpaid, status: "in_consultation" }}
+                      onClose={vi.fn()}
+                      onUpdated={onUpdated}
+                      onOpenReschedule={vi.fn()}
+                      patientMap={new Map()}
+                      doctorMap={new Map()}
+                    />
+                  }
+                />
+              </Routes>
+            </ClinicProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByRole("button", { name: /Mark completed/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Cancel appointment/i })).toBeNull();
+  });
+
+  it("rolls WalkInQuickBookModal default date across clinic midnight cleanly", async () => {
+    seedAuthenticatedClinic({ role: "receptionist" });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 18:28 UTC == 23:58 IST (Asia/Kolkata), so +5m rolls to 00:03 of next day (Dec 10)
+    vi.setSystemTime(new Date("2026-12-09T18:28:00Z"));
+
+    renderClinicRoute(
+      <WalkInQuickBookModal
+        open
+        onClose={vi.fn()}
+        onBooked={vi.fn()}
+        doctors={[
+          {
+            id: 301,
+            clinic_membership_id: 999,
+            consultation_duration_minutes: 30,
+            user: { full_name: "Dr. Aditi Rao" },
+          },
+        ]}
+      />
+    );
+
+    const dateInput = await screen.findByLabelText(/Date \(Asia\/Kolkata\)/i);
+    await waitFor(() => expect(dateInput).toHaveValue("2026-12-10"));
+    expect(screen.getByLabelText(/Start time/i)).toHaveValue("00:03");
   });
 });

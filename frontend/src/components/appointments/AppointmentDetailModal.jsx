@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Calendar, Edit3, XCircle } from "lucide-react";
+import { Calendar, Edit3, IndianRupee, XCircle } from "lucide-react";
 import {
   cancelAppointment,
   updateAppointmentStatus,
 } from "../../api/appointments";
 import { getDoctor } from "../../api/doctors";
+import { PaymentCollectionModal } from "../queue/PaymentCollectionModal";
 import { AppointmentStatusBadge, PaymentStatusBadge, SourceBadge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -58,11 +59,13 @@ export function AppointmentDetailModal({
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState(null);
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
 
   useEffect(() => {
     setActionError(null);
     if (!open || !appointment) {
       setResolvedDoctor(null);
+      setPaymentModalOpen(false);
       return;
     }
 
@@ -97,6 +100,12 @@ export function AppointmentDetailModal({
     membership?.id
   );
   const canEdit = canManageAppointments(role) && !isTerminal;
+  const canCancel =
+    canTransition && ["booked", "checked_in"].includes(appointment.status);
+  const canCollectPayment =
+    canManageAppointments(role) &&
+    !["cancelled", "no_show"].includes(appointment.status) &&
+    appointment.payment_status === "unpaid";
 
   const handleStatusChange = async (targetStatus) => {
     setActionError(null);
@@ -244,41 +253,77 @@ export function AppointmentDetailModal({
             </div>
           </dl>
 
-          {!isTerminal && canTransition ? (
+          {(!isTerminal && (canTransition || canCollectPayment)) ||
+          canCollectPayment ? (
             <div className="pt-4 border-t border-slate-200 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Workflow actions
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                {nextTransitions.map((item) => (
+                {canTransition
+                  ? nextTransitions.map((item) => (
+                      <Button
+                        key={item.value}
+                        variant="secondary"
+                        size="sm"
+                        loading={transitioningStatus === item.value}
+                        disabled={transitioningStatus !== null}
+                        onClick={() => handleStatusChange(item.value)}
+                      >
+                        {item.label}
+                      </Button>
+                    ))
+                  : null}
+                {canCollectPayment ? (
                   <Button
-                    key={item.value}
                     variant="secondary"
                     size="sm"
-                    loading={transitioningStatus === item.value}
                     disabled={transitioningStatus !== null}
-                    onClick={() => handleStatusChange(item.value)}
+                    onClick={() => setPaymentModalOpen(true)}
                   >
-                    {item.label}
+                    <IndianRupee className="w-3.5 h-3.5" />
+                    Collect fee
                   </Button>
-                ))}
-                <Button
-                  variant="dangerOutline"
-                  size="sm"
-                  disabled={transitioningStatus !== null}
-                  onClick={() => {
-                    setCancelError(null);
-                    setCancelConfirmOpen(true);
-                  }}
-                >
-                  <XCircle className="w-3.5 h-3.5" />
-                  Cancel appointment
-                </Button>
+                ) : null}
+                {canCancel ? (
+                  <Button
+                    variant="dangerOutline"
+                    size="sm"
+                    disabled={transitioningStatus !== null}
+                    onClick={() => {
+                      setCancelError(null);
+                      setCancelConfirmOpen(true);
+                    }}
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Cancel appointment
+                  </Button>
+                ) : null}
               </div>
             </div>
           ) : null}
         </div>
       </Modal>
+
+      <PaymentCollectionModal
+        open={paymentModalOpen}
+        appointment={appointment}
+        patientName={
+          patient?.full_name ||
+          appointment.patient_name ||
+          `Patient #${appointment.patient_id}`
+        }
+        doctorName={
+          resolvedDoctor?.user?.full_name ||
+          appointment.doctor_name ||
+          `Doctor #${appointment.doctor_id}`
+        }
+        onClose={() => setPaymentModalOpen(false)}
+        onCollected={(updated) => {
+          setPaymentModalOpen(false);
+          onUpdated(updated);
+        }}
+      />
 
       <ConfirmDialog
         open={cancelConfirmOpen}

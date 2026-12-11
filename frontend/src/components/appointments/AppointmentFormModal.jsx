@@ -315,8 +315,14 @@ export function AppointmentFormModal({
           return;
         }
         const numericFee = Number(feeAmount || 0);
-        if (Number.isNaN(numericFee) || numericFee < 0) {
-          setSubmitError("Consultation fee must be 0.00 or higher.");
+        if (
+          !Number.isFinite(numericFee) ||
+          numericFee < 0 ||
+          numericFee > 99999999.99
+        ) {
+          setSubmitError(
+            "Consultation fee must be between 0.00 and 99,999,999.99."
+          );
           setSaving(false);
           return;
         }
@@ -517,7 +523,7 @@ export function AppointmentFormModal({
             step="0.01"
             value={feeAmount}
             onChange={(e) => setFeeAmount(e.target.value)}
-            hint="Defaults to ₹0.00; payment can be collected from the OPD Queue board."
+            hint="Defaults to ₹0.00; payment can be collected from Appointment details or the OPD Queue board."
           />
         ) : null}
 

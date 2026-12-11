@@ -11,29 +11,17 @@ import { useToast } from "../../context/ToastContext";
 import {
   addMinutesToTimeString,
   getTodayInTimeZone,
+  isoToZonedDateAndTime,
   zonedLocalToIsoWithOffset,
 } from "../../utils/datetime";
 
-function getDefaultWalkInStartTime(timeZone) {
-  try {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone,
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(new Date(Date.now() + 5 * 60 * 1000));
-    const map = {};
-    for (const part of parts) {
-      if (part.type !== "literal") map[part.type] = part.value;
-    }
-    if (map.hour && map.minute) {
-      const h = map.hour === "24" ? "00" : map.hour;
-      return `${h}:${map.minute}`;
-    }
-  } catch {
-    // Fallback below
+function getDefaultWalkInDateAndTime(timeZone) {
+  const targetIso = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+  const zoned = isoToZonedDateAndTime(targetIso, timeZone);
+  if (zoned.date && zoned.time) {
+    return zoned;
   }
-  return "10:00";
+  return { date: getTodayInTimeZone(timeZone), time: "10:00" };
 }
 
 export function WalkInQuickBookModal({
@@ -71,7 +59,8 @@ export function WalkInQuickBookModal({
     setCandidates([]);
     const firstDoctor = doctors[0];
     const duration = firstDoctor?.consultation_duration_minutes || 30;
-    const defaultStart = getDefaultWalkInStartTime(clinicTimezone);
+    const { date: defaultDate, time: defaultStart } =
+      getDefaultWalkInDateAndTime(clinicTimezone);
     const computedEnd =
       addMinutesToTimeString(defaultStart, duration) || "23:45";
 
@@ -82,7 +71,7 @@ export function WalkInQuickBookModal({
     setFullName("");
     setPhone("");
     setDoctorId(firstDoctor ? String(firstDoctor.id) : "");
-    setDateStr(getTodayInTimeZone(clinicTimezone));
+    setDateStr(defaultDate);
     setStartTime(defaultStart);
     setEndTime(computedEnd);
     setReason("Walk-in consultation");
@@ -189,8 +178,14 @@ export function WalkInQuickBookModal({
     }
 
     const parsedFee = Number(feeAmount || 0);
-    if (Number.isNaN(parsedFee) || parsedFee < 0) {
-      setSubmitError("Consultation fee must be 0.00 or higher.");
+    if (
+      !Number.isFinite(parsedFee) ||
+      parsedFee < 0 ||
+      parsedFee > 99999999.99
+    ) {
+      setSubmitError(
+        "Consultation fee must be between 0.00 and 99,999,999.99."
+      );
       return;
     }
 

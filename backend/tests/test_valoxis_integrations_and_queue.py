@@ -949,3 +949,195 @@ def test_opd_token_allocation_queue_today_walkin_workflow_and_fee_collection(
     assert q["summary"]["unpaid_count"] == 1
     assert Decimal(q["summary"]["collected_fee_total"]) == Decimal("1100.75")
     assert len(q["groups"]) == 2
+
+
+def test_regular_fee_collection_queue_today_date_isolation_and_reschedule_tokens(
+    db_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.schemas import appointment as appt_schema
+
+    with db_session_factory() as db:
+        a = _seed_clinic_actors(db, slug="qa-audit", tz="Asia/Kolkata")
+        p2 = Patient(
+            clinic_id=a["clinic"].id,
+            full_name="Meera Patel",
+            phone="+919800000222",
+            phone_e164="+919800000222",
+            phone_digits="919800000222",
+            is_active=True,
+        )
+        db.add(p2)
+        db.flush()
+        # Historical past appointment from yesterday (must never appear in queue/today)
+        ist = ZoneInfo("Asia/Kolkata")
+        anchor_local = datetime.now(ist).replace(hour=10, minute=0, second=0, microsecond=0)
+        past_start = (anchor_local - timedelta(days=1)).astimezone(timezone.utc)
+        past_end = past_start + timedelta(minutes=30)
+        db.add(
+            Appointment(
+                clinic_id=a["clinic"].id,
+                patient_id=p2.id,
+                doctor_id=a["doc1"].id,
+                starts_at=past_start,
+                ends_at=past_end,
+                status=AppointmentStatus.COMPLETED.value,
+                token_number=9,
+                service_date=(anchor_local - timedelta(days=1)).date(),
+                source=AppointmentSource.DASHBOARD.value,
+                fee_amount=Decimal("250.00"),
+                payment_status=PaymentStatus.PAID.value,
+                payment_mode=PaymentMode.CASH.value,
+            )
+        )
+        db.commit()
+        p2_id = p2.id
+
+    fixed_utc = anchor_local.astimezone(timezone.utc)
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is not None:
+                return fixed_utc.astimezone(tz)
+            return fixed_utc.replace(tzinfo=None)
+
+    monkeypatch.setattr(appointment_service, "datetime", _FrozenDateTime)
+    monkeypatch.setattr(appt_schema, "datetime", _FrozenDateTime)
+
+    client = TestClient(app)
+    clinic_id = a["clinic"].id
+
+    # 1. Regular future booking with explicit unpaid fee -> gets Token #1 for tomorrow, excluded from queue/today
+    tomorrow_start = (anchor_local + timedelta(days=1, hours=1)).astimezone(timezone.utc)
+    tomorrow_end = tomorrow_start + timedelta(minutes=30)
+    future_appt = client.post(
+        f"/api/v1/clinics/{clinic_id}/appointments",
+        headers=_jwt_header(a["receptionist"]),
+        json={
+            "patient_id": a["patient"].id,
+            "doctor_id": a["doc1"].id,
+            "starts_at": tomorrow_start.isoformat(),
+            "ends_at": tomorrow_end.isoformat(),
+            "fee_amount": "450.00",
+        },
+    )
+    assert future_appt.status_code == 201
+    future_data = future_appt.json()
+    assert future_data["token_number"] == 1
+    assert future_data["fee_amount"] == "450.00"
+    assert future_data["payment_status"] == "unpaid"
+
+    # Collect fee on future regular appointment omitting fee_amount -> preserves booked 450.00
+    paid_future = client.post(
+        f"/api/v1/clinics/{clinic_id}/appointments/{future_data['id']}/collect-payment",
+        headers=_jwt_header(a["receptionist"]),
+        json={"payment_mode": "upi"},
+    )
+    assert paid_future.status_code == 200
+    assert paid_future.json()["fee_amount"] == "450.00"
+    assert paid_future.json()["payment_status"] == "paid"
+    assert paid_future.json()["payment_mode"] == "upi"
+
+    # 2. Mixed sources on today_local share one monotonic token sequence for doc1
+    today_reg_start = (anchor_local + timedelta(hours=2)).astimezone(timezone.utc)
+    today_reg = client.post(
+        f"/api/v1/clinics/{clinic_id}/appointments",
+        headers=_jwt_header(a["receptionist"]),
+        json={
+            "patient_id": a["patient"].id,
+            "doctor_id": a["doc1"].id,
+            "starts_at": today_reg_start.isoformat(),
+            "ends_at": (today_reg_start + timedelta(minutes=30)).isoformat(),
+            "fee_amount": "350.00",
+        },
+    )
+    assert today_reg.status_code == 201
+    assert today_reg.json()["token_number"] == 1
+
+    today_walkin_start = (anchor_local + timedelta(hours=3)).astimezone(timezone.utc)
+    today_walkin = client.post(
+        f"/api/v1/clinics/{clinic_id}/appointments/walk-in",
+        headers=_jwt_header(a["receptionist"]),
+        json={
+            "patient_id": p2_id,
+            "doctor_id": a["doc1"].id,
+            "starts_at": today_walkin_start.isoformat(),
+            "ends_at": (today_walkin_start + timedelta(minutes=30)).isoformat(),
+            "fee_amount": "500.00",
+        },
+    )
+    assert today_walkin.status_code == 201
+    assert today_walkin.json()["token_number"] == 2
+
+    # 3. Today's queue strictly excludes yesterday's and tomorrow's appointments
+    queue_today = client.get(
+        f"/api/v1/clinics/{clinic_id}/appointments/queue/today",
+        headers=_jwt_header(a["receptionist"]),
+    )
+    assert queue_today.status_code == 200
+    q_ids = [item["appointment"]["id"] for item in queue_today.json()["items"]]
+    assert q_ids == [today_reg.json()["id"], today_walkin.json()["id"]]
+
+    # 4. Same-doctor same-date reschedule preserves token; doctor change allocates target doctor token
+    same_doc_resched = client.patch(
+        f"/api/v1/clinics/{clinic_id}/appointments/{today_reg.json()['id']}",
+        headers=_jwt_header(a["receptionist"]),
+        json={
+            "starts_at": (anchor_local + timedelta(hours=4)).astimezone(timezone.utc).isoformat(),
+            "ends_at": (anchor_local + timedelta(hours=4, minutes=30)).astimezone(timezone.utc).isoformat(),
+        },
+    )
+    assert same_doc_resched.status_code == 200
+    assert same_doc_resched.json()["token_number"] == 1
+
+    move_doc2 = client.patch(
+        f"/api/v1/clinics/{clinic_id}/appointments/{today_reg.json()['id']}",
+        headers=_jwt_header(a["receptionist"]),
+        json={"doctor_id": a["doc2"].id},
+    )
+    assert move_doc2.status_code == 200
+    assert move_doc2.json()["token_number"] == 1
+    assert move_doc2.json()["doctor_id"] == a["doc2"].id
+
+    # 5. Transition checked_in -> in_consultation blocks cancel (409); no_show blocks collect-payment (409)
+    walkin_id = today_walkin.json()["id"]
+    assert (
+        client.post(
+            f"/api/v1/clinics/{clinic_id}/appointments/{walkin_id}/check-in",
+            headers=_jwt_header(a["receptionist"]),
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/clinics/{clinic_id}/appointments/{walkin_id}/start-consultation",
+            headers=_jwt_header(a["receptionist"]),
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/clinics/{clinic_id}/appointments/{walkin_id}/cancel",
+            headers=_jwt_header(a["receptionist"]),
+        ).status_code
+        == 409
+    )
+
+    moved_id = move_doc2.json()["id"]
+    assert (
+        client.post(
+            f"/api/v1/clinics/{clinic_id}/appointments/{moved_id}/status",
+            headers=_jwt_header(a["receptionist"]),
+            json={"status": "no_show"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/clinics/{clinic_id}/appointments/{moved_id}/collect-payment",
+            headers=_jwt_header(a["receptionist"]),
+            json={"payment_mode": "cash"},
+        ).status_code
+        == 409
+    )

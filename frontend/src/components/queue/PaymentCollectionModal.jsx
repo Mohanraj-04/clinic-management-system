@@ -12,7 +12,10 @@ export function PaymentCollectionModal({
   open,
   onClose,
   onCollected,
-  queueItem,
+  queueItem = null,
+  appointment: directAppointment = null,
+  patientName = null,
+  doctorName = null,
 }) {
   const { clinicId } = useClinic();
   const { showToast } = useToast();
@@ -22,7 +25,17 @@ export function PaymentCollectionModal({
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
 
-  const appointment = queueItem?.appointment;
+  const appointment = directAppointment || queueItem?.appointment;
+  const resolvedPatientName =
+    patientName ||
+    queueItem?.patient?.full_name ||
+    appointment?.patient_name ||
+    "Patient";
+  const resolvedDoctorName =
+    doctorName ||
+    queueItem?.doctor?.full_name ||
+    appointment?.doctor_name ||
+    (appointment ? `Doctor #${appointment.doctor_id}` : "Doctor");
 
   useEffect(() => {
     if (!open || !appointment) return;
@@ -46,9 +59,15 @@ export function PaymentCollectionModal({
     if (saving) return;
     setError(null);
 
-    const parsedFee = Number(feeAmount);
-    if (Number.isNaN(parsedFee) || parsedFee < 0) {
-      setError("Fee amount must be 0.00 or higher.");
+    const trimmedFee = String(feeAmount ?? "").trim();
+    const parsedFee = Number(trimmedFee);
+    if (
+      trimmedFee === "" ||
+      !Number.isFinite(parsedFee) ||
+      parsedFee < 0 ||
+      parsedFee > 99999999.99
+    ) {
+      setError("Enter a valid fee amount between 0.00 and 99,999,999.99.");
       return;
     }
 
@@ -79,8 +98,8 @@ export function PaymentCollectionModal({
       title="Record Consultation Payment"
       description={
         appointment.token_number != null
-          ? `Token #${appointment.token_number} · ${queueItem?.patient?.full_name || "Patient"}`
-          : queueItem?.patient?.full_name || "Patient"
+          ? `Token #${appointment.token_number} · ${resolvedPatientName}`
+          : resolvedPatientName
       }
       size="sm"
       footer={
@@ -107,7 +126,7 @@ export function PaymentCollectionModal({
 
         <div className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2.5 text-xs text-slate-600">
           <p className="font-medium text-slate-900">
-            {queueItem?.doctor?.full_name || `Doctor #${appointment.doctor_id}`}
+            {resolvedDoctorName}
           </p>
           <p className="mt-0.5">
             Records offline/front-desk payment collected in person (UPI, cash,

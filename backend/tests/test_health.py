@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.core.config import settings
+from app.main import app, create_app
 from app.routers import health as health_router
 
 client = TestClient(app)
@@ -50,8 +51,16 @@ def test_database_health_check_unavailable(monkeypatch) -> None:
     }
 
 
-def test_cors_allows_configured_frontend_origin_and_blocks_unknown_origin() -> None:
-    allowed_response = client.options(
+def test_cors_allows_configured_frontend_origin_and_blocks_unknown_origin(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        settings,
+        "cors_allowed_origins",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    )
+    cors_client = TestClient(create_app())
+    allowed_response = cors_client.options(
         "/api/v1/health",
         headers={
             "Origin": "http://localhost:5173",
@@ -65,7 +74,7 @@ def test_cors_allows_configured_frontend_origin_and_blocks_unknown_origin() -> N
         == "http://localhost:5173"
     )
 
-    blocked_response = client.options(
+    blocked_response = cors_client.options(
         "/api/v1/health",
         headers={
             "Origin": "https://untrusted.example.com",
